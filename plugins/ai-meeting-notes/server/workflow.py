@@ -22,13 +22,15 @@ PAGE_TOOLS = ["read_page", "find_pages", "list_pages", "create_page", "edit_page
 def prompt(meeting_id):
     instructions = (ROOT / "skills/meeting-notes/SKILL.md").read_text(encoding="utf-8")
     publication = (ROOT / "skills/meeting-notes/references/spaces.md").read_text(encoding="utf-8")
-    return f"""The user clicked Stop and explicitly requested automatic meeting notes and publication.
+    return f"""The user requested automatic meeting notes and publication, including recovery of saved audio when applicable.
 Finish only meeting {meeting_id}. The audio is already stopped and local transcription is complete.
 Use the meeting_pipeline MCP tools and the official connected Pages app. The user has authorized
 creating/editing this meeting's dated child Page, uploading its audio/transcript, and adding its
 link to the configured Meetings parent. Do the work without requesting another chat message.
 
 1. Call meeting_status with this meeting_id. Use only its configured destination.
+   If recording.state is error, note in the meeting Page that capture ended unexpectedly and
+   that the transcript and notes cover only the recovered audio. Do not claim the entire call was captured.
 2. If notes_current is false, read EVERY read_transcript page and save supported structured notes.
    If notes_current is true, keep the saved notes. Never replace edits just to retry publication.
 3. Follow the publication procedure below, resuming actual receipts and preserving Page edits.
@@ -187,7 +189,7 @@ def finish(store, meeting_id, attempt):
             while store.job(folder, "transcribe")["state"] in {"queued", "running"}:
                 progress("transcribe")
                 time.sleep(1)
-            if not (folder / "transcript.json").is_file():
+            if not (folder / "transcript.json").is_file() or store.job(folder, "transcribe")["state"] == "error":
                 work(store, meeting_id, "transcribe")
             progress("notes")
             publish(store, folder, progress)

@@ -4,6 +4,12 @@ import AVFoundation
 import CoreMedia
 import ScreenCaptureKit
 
+private struct SavedMeeting: Decodable {
+    let id: String
+    let title: String
+    let date: String
+}
+
 // All file writes happen on one serial audio queue. Timestamp gaps are padded
 // with silence so the two sources remain aligned after interruptions/silence.
 final class AudioTrack {
@@ -68,6 +74,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     var timer: Timer?
     var statusItem: NSStatusItem?
     var window: NSWindow?
+    var meetingLibrary: MeetingLibraryWindow?
     var state = "idle"
     var message = ""
     var startTime = Date()
@@ -91,6 +98,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     var manualModePicker: NSPopUpButton?
     var recordButton: NSButton?
     var manualStartBusy = false
+    var choosingSavedMeeting = false
     var detectionTimer: Timer?
     var detectionGate = DetectionGate()
     var detectionBusy = false
@@ -125,18 +133,23 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         if let path = argument("--capture-dir") { directory = URL(fileURLWithPath: path, isDirectory: true) }
         let backgroundDetection = directory == nil && CommandLine.arguments.contains("--watch")
         let indicatorPreview = CommandLine.arguments.contains("--preview-indicator")
-        let helper = backgroundDetection || directory != nil || argument("--process-dir") != nil || indicatorPreview || argument("--test-stop") != nil
+        let libraryOnly = directory == nil && CommandLine.arguments.contains("--meetings")
+        let helper = !libraryOnly && (backgroundDetection || directory != nil || argument("--process-dir") != nil || indicatorPreview || argument("--test-stop") != nil)
         // Only the launcher owns a Dock entry. Capture/progress windows and
         // the floating Stop control remain visible as accessory-app windows.
         NSApp.setActivationPolicy(helper ? .accessory : .regular)
         let appMenu = NSMenu()
         let appItem = NSMenuItem()
         let commands = NSMenu()
+        let meetings = NSMenuItem(title: "Meetings…", action: #selector(showMeetingLibrary), keyEquivalent: "m")
+        meetings.keyEquivalentModifierMask = [.command, .shift]
+        meetings.target = self
+        commands.addItem(meetings)
         commands.addItem(NSMenuItem(title: "Quit AI Meeting Notes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appItem.submenu = commands
         appMenu.addItem(appItem)
         NSApp.mainMenu = appMenu
-        setupWindow(show: !backgroundDetection && !indicatorPreview)
+        setupWindow(show: !backgroundDetection && !indicatorPreview && !libraryOnly)
         if indicatorPreview {
             // UI-only preview: never request permissions or initialize capture.
             showIndicator(preview: true)
@@ -177,7 +190,9 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
             window?.contentView?.addSubview(permission)
             accessibilityButton = permission
             setupIdleMenu()
-            if CommandLine.arguments.contains("--watch") {
+            if libraryOnly {
+                showMeetingLibrary()
+            } else if CommandLine.arguments.contains("--watch") {
                 let forced = CommandLine.arguments.contains("--enable-detection")
                 checkbox.state = !forced && UserDefaults.standard.object(forKey: "meetingDetectionEnabled") as? Bool == false ? .off : .on
                 if forced { UserDefaults.standard.set(true, forKey: "meetingDetectionEnabled") }
@@ -255,9 +270,17 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         button.bezelStyle = .rounded
         button.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
-        button.frame = NSRect(x: 28, y: 145, width: 126, height: 36)
+        button.frame = NSRect(x: 28, y: 145, width: 110, height: 36)
         window?.contentView?.addSubview(button)
         recordButton = button
+        let retry = NSButton(title: "Retry a saved meeting…", target: self, action: #selector(chooseSavedMeeting))
+        retry.bezelStyle = .rounded
+        retry.frame = NSRect(x: 251, y: 145, width: 191, height: 36)
+        window?.contentView?.addSubview(retry)
+        let meetings = NSButton(title: "Meetings…", target: self, action: #selector(showMeetingLibrary))
+        meetings.bezelStyle = .rounded
+        meetings.frame = NSRect(x: 144, y: 145, width: 101, height: 36)
+        window?.contentView?.addSubview(meetings)
         durationLabel.frame = NSRect(x: 28, y: 91, width: 414, height: 44)
         durationLabel.font = .systemFont(ofSize: 12)
         manualModeChanged()
@@ -468,10 +491,19 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
                 }
             }
             if let error = error {
-                if let item = statusItem { NSStatusBar.system.removeStatusItem(item) }
+                if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }
                 titleLabel.stringValue = "Recording needs attention"
                 detailLabel.stringValue = error
-                durationLabel.stringValue = "Any captured audio was retained."
+                let requiredTracks = mode == "online" ? ["microphone", "system"] : ["microphone"]
+                let canRetry = requiredTracks.allSatisfy { (savedTracks[$0]?["frames"] as? Int64 ?? 0) > 0 }
+                if canRetry {
+                    durationLabel.stringValue = "Save the audio captured before the error."
+                    stopButton?.title = "Retry save"
+                    stopButton?.action = #selector(retryProcessing)
+                    stopButton?.isEnabled = true
+                } else {
+                    durationLabel.stringValue = savedTracks.isEmpty ? "No audio was saved." : "Some required audio is missing."
+                }
                 window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
             } else { beginProcessing() }
@@ -506,7 +538,10 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         let show = NSMenuItem(title: "Show meeting progress", action: #selector(showProcessing), keyEquivalent: "")
         show.target = self
         menu.addItem(show)
-        let open = NSMenuItem(title: "Open Meetings", action: #selector(openNotes), keyEquivalent: "")
+        let library = NSMenuItem(title: "View in Meetings App…", action: #selector(showMeetingLibrary), keyEquivalent: "")
+        library.target = self
+        menu.addItem(library)
+        let open = NSMenuItem(title: "Open in Spaces", action: #selector(openNotes), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
         menu.addItem(NSMenuItem(title: "Close progress app", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
@@ -543,7 +578,79 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     }
 
     @objc func retryProcessing() { beginProcessing(retry: true) }
+
+    @objc func chooseSavedMeeting() {
+        guard !choosingSavedMeeting else { return }
+        choosingSavedMeeting = true
+        let cache = cacheDirectory
+        let script = pluginRoot.appendingPathComponent("server/main.py")
+        detectionQueue.async {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = [script.path, "--retryable-meetings", "--home", cache.path]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard process.terminationStatus == 0 else { throw self.captureError("Could not read saved meetings.") }
+                let meetings = try JSONDecoder().decode([SavedMeeting].self, from: data)
+                DispatchQueue.main.async { self.showSavedMeetingPicker(meetings, cache: cache) }
+            } catch {
+                DispatchQueue.main.async {
+                    self.choosingSavedMeeting = false
+                    self.showRetryError(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func showSavedMeetingPicker(_ meetings: [SavedMeeting], cache: URL) {
+        defer { choosingSavedMeeting = false }
+        let alert = NSAlert()
+        NSApp.activate(ignoringOtherApps: true)
+        guard !meetings.isEmpty else {
+            alert.messageText = "No saved meetings to retry"
+            alert.runModal()
+            return
+        }
+        alert.messageText = "Retry a saved meeting"
+        alert.informativeText = "Choose a meeting to resume saving to Meetings."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 390, height: 32), pullsDown: false)
+        picker.setAccessibilityLabel("Saved meeting")
+        // Add items individually so two recordings with matching titles remain selectable.
+        for meeting in meetings {
+            picker.menu?.addItem(NSMenuItem(title: "\(meeting.date) — \(meeting.title)", action: nil, keyEquivalent: ""))
+        }
+        picker.selectItem(at: 0)
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Retry save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              meetings.indices.contains(picker.indexOfSelectedItem) else { return }
+        let folder = cache.appendingPathComponent(meetings[picker.indexOfSelectedItem].id, isDirectory: true)
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.arguments = ["--process-dir", folder.path, "--cache", cache.path]
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            if let error = error { DispatchQueue.main.async { self.showRetryError(error.localizedDescription) } }
+        }
+    }
+
+    private func showRetryError(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Could not retry the meeting"
+        alert.informativeText = message
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
+    }
     @objc func showProcessing() { window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    @objc func showMeetingLibrary() {
+        if meetingLibrary == nil { meetingLibrary = MeetingLibraryWindow(cache: cacheDirectory) }
+        meetingLibrary?.open(meetingID: directory?.lastPathComponent)
+    }
     @objc func openNotes() {
         if let url = processingURL { NSWorkspace.shared.open(url); return }
         if let data = try? Data(contentsOf: cacheDirectory.appendingPathComponent("settings.json")),
@@ -646,6 +753,12 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         let record = NSMenuItem(title: "Record a meeting…", action: #selector(showDetectionSettings), keyEquivalent: "")
         record.target = self
         menu.addItem(record)
+        let library = NSMenuItem(title: "Meetings…", action: #selector(showMeetingLibrary), keyEquivalent: "")
+        library.target = self
+        menu.addItem(library)
+        let retry = NSMenuItem(title: "Retry a saved meeting…", action: #selector(chooseSavedMeeting), keyEquivalent: "")
+        retry.target = self
+        menu.addItem(retry)
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Meeting detection settings", action: #selector(showDetectionSettings), keyEquivalent: "")
         settings.target = self

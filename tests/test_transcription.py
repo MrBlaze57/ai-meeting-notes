@@ -71,7 +71,10 @@ if mode == "repetition":
 if mode == "malformed":
     (output / "audio.json").write_text("not json")
 else:
-    (output / "audio.json").write_text(json.dumps({"text": "fixture", "segments": segments, "language": "en"}))
+    raw = {"text": "fixture", "segments": segments, "language": "en"}
+    if mode == "nonfinite_metadata":
+        segments[0]["avg_logprob"] = float("-inf")
+    (output / "audio.json").write_text(json.dumps(raw))
 ''')
         path.chmod(0o755)
 
@@ -105,6 +108,14 @@ else:
                 self.assertEqual(job["engine"], "whisper")
                 self.assertTrue(job["fallback_reason"])
                 self.assertEqual(job["state"], "ready")
+
+    def test_nonfinite_engine_metadata_does_not_discard_valid_transcript(self):
+        with patch.dict(os.environ, {"FIXTURE_MLX": "nonfinite_metadata"}):
+            work(self.store, self.mid, "transcribe")
+        transcript = read_json(self.folder / "transcript.json")
+        self.assertEqual(transcript["segments"][0]["text"], "MLX speech")
+        self.assertNotIn("avg_logprob", transcript["segments"][0])
+        self.assertEqual(read_json(self.folder / "transcribe-job.json")["state"], "ready")
 
     def test_intel_or_explicit_cpu_selection_uses_current_whisper(self):
         for cpu, preference in (("x86_64", "auto"), ("arm64", "whisper")):

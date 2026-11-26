@@ -222,6 +222,36 @@ class Store:
                 job = {**job, "state": "error", "error": "Processing worker exited. Retry to resume from saved files."}
         return job
 
+    def has_saved_capture(self, folder, recording):
+        """Check the finalized receipt and files for the mode's required tracks."""
+        mode = read_json(folder / "meeting.json")["mode"]
+        tracks = recording.get("tracks", {})
+        required = {"online": ("microphone", "system"), "in_person": ("microphone",)}.get(mode)
+        if not required:
+            return False
+        for name in required:
+            track = tracks.get(name, {})
+            path = folder / (name + ".caf")
+            if track.get("file") != path.name or track.get("frames", 0) <= 0 or not path.is_file() or not path.stat().st_size:
+                return False
+        return True
+
+    def retryable_meetings(self):
+        meetings = []
+        for path in sorted(self.home.glob("*/meeting.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            folder = path.parent
+            if folder.is_symlink():
+                continue
+            recording = self.recorder(folder)
+            if recording["state"] not in {"stopped", "error"} or not self.has_saved_capture(folder, recording):
+                continue
+            status = self.status(folder.name)
+            if status["publication"]["state"] == "complete" or status["workflow"]["state"] in {"queued", "running"}:
+                continue
+            meetings.append({"id": folder.name, "title": status["meeting"]["title"],
+                             "date": status["meeting"]["meeting_date"]})
+        return meetings
+
     def status(self, meeting_id=None):
         config = self.configuration()
         if meeting_id:
@@ -324,7 +354,8 @@ class Store:
         folder = self.folder(meeting_id)
         with self.lock():
             rec = self.recorder(folder)
-            if rec["state"] not in {"stopped", "not_recorded"}:
+            recovering = retry and rec["state"] == "error" and self.has_saved_capture(folder, rec)
+            if rec["state"] not in {"stopped", "not_recorded"} and not recovering:
                 raise MeetingError("Audio must be finalized successfully before automatic processing.")
             status = self.status(meeting_id)
             pub = status["publication"]

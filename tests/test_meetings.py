@@ -226,6 +226,30 @@ class MeetingsTest(unittest.TestCase):
             self.store.finish_meeting(self.mid)
         launch.assert_not_called()
 
+    def test_retry_recovers_finalized_capture_error_and_preserves_recording(self):
+        write_json(self.folder / "meeting.json", {**read_json(self.folder / "meeting.json"), "mode": "online"})
+        tracks = {name: {"file": name + ".caf", "frames": 24000} for name in ("microphone", "system")}
+        recording = {"state": "error", "error": "Display disconnected", "tracks": tracks}
+        write_json(self.folder / "recorder.json", recording)
+        (self.folder / "microphone.caf").write_bytes(b"saved microphone data")
+        # A missing required track must never appear as a retryable online meeting.
+        self.assertEqual(self.store.retryable_meetings(), [])
+        with patch("core.subprocess.Popen") as launch, self.assertRaises(MeetingError):
+            self.store.finish_meeting(self.mid, retry=True)
+        launch.assert_not_called()
+        (self.folder / "system.caf").write_bytes(b"saved system audio")
+        self.assertEqual([item["id"] for item in self.store.retryable_meetings()], [self.mid])
+        with patch("core.subprocess.Popen", return_value=Mock(pid=os.getpid())) as launch:
+            with self.assertRaises(MeetingError):
+                self.store.finish_meeting(self.mid)
+            result = self.store.finish_meeting(self.mid, retry=True)
+            duplicate = self.store.finish_meeting(self.mid, retry=True)
+        self.assertEqual(result["state"], "queued")
+        self.assertEqual(result["attempt"], duplicate["attempt"])
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(self.store.retryable_meetings(), [])
+        self.assertEqual(read_json(self.folder / "recorder.json"), recording)
+
     def test_retry_is_explicit_and_keeps_publication_receipts(self):
         write_json(self.folder / "finish-job.json", {"state": "error", "error": "Disconnected"})
         receipt = {"state": "page_created", "page_id": "page_existing", "assets": {"recording": {"reference": "library-file:saved"}}}

@@ -103,7 +103,11 @@ def transcribe(store, folder, model, language):
                     if span >= 60 and repeated.most_common(1)[0][1] >= max(20, len(raw["segments"]) / 2):
                         raise MeetingError("MLX output contains excessive repeated segments.")
                 store.put_transcript(folder, raw["segments"], ("MLX Whisper " if mlx else "Whisper ") + model)
-                write_json(folder / "whisper/audio.json", raw)
+                # Keep the engine's raw diagnostics as emitted. Silence can
+                # produce nonfinite confidence values outside the transcript.
+                diagnostics = folder / "whisper"
+                diagnostics.mkdir(exist_ok=True)
+                os.replace(Path(output) / "audio.json", diagnostics / "audio.json")
             attempt["seconds"] = round(time.monotonic() - attempt_started, 3)
             attempts.append(attempt)
             return {"engine": option["engine"], "model": model, "model_reference": option["model"],

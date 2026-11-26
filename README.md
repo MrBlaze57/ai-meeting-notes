@@ -73,6 +73,8 @@ Ask Codex to set up your **Meetings** destination. It finds or creates your own 
 
 Recording opens a visible window and red menu bar indicator. **Stop recording** stops capture and launches an independent background workflow: local transcription, Codex notes, then Spaces publication. No second chat message is needed. The window shows progress, **Open notes**, or **Retry** to resume checkpoints. Closing the progress window or chat does not cancel processing. The default duration limit is three hours, configurable up to eight hours.
 
+If capture ends with an error after saving the required audio tracks, click **Retry save** to process the audio captured so far. To resume after closing the window, choose **Retry a saved meeting…** from the recorder window or menu bar. The retry uses the original meeting and any saved checkpoints.
+
 You can also start directly in **AI Meeting Notes Recorder**: choose **Online** or **In person**, optionally enter a title, and click **Record**. The microphone menu offers **Record a meeting…** to open these controls without a chat message.
 
 Once capture begins, a small draggable floating indicator shows recording status, elapsed time, and a waveform driven only by microphone input. It stays above other apps and accompanies fullscreen windows. Its **Stop** button immediately ends capture and starts the same automatic save to Meetings. The menu bar also keeps a Stop command and access to the full recording controls.
@@ -94,6 +96,8 @@ MEETING_NOTES_SIGNING_IDENTITY='your certificate name or SHA-1' ./script/build_a
 The selected signer is remembered locally for later builds. Signing failures preserve the previous recorder; the build never silently falls back from certificate signing to ad hoc signing. `MeetingRecorder.app/Contents/MacOS/MeetingRecorder --check-accessibility` reports authorization without requesting access or starting recording.
 
 ## Canonical meeting library
+
+Open **Meetings…** from the recorder window or menu bar to search the meetings saved on this Mac, play their audio, and read their timestamped transcripts. Use **Open in Spaces** for the published meeting or **Meetings in Spaces** to browse the full library.
 
 The Mac companion saves dated child Pages beneath **Meetings**, with editable notes, the full transcript, a transcript attachment, and recording attachments. Source timestamps/segment references support substantive items. Whisper provides timestamps but no speaker identification. Recording files are split into upload-safe MP3 parts when necessary; current Pages tools do not provide an inline audio player.
 
