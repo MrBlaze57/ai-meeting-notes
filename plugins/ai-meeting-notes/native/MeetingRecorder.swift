@@ -77,6 +77,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     var meetingLibrary: MeetingLibraryWindow?
     var state = "idle"
     var message = ""
+    var quitAfterEmptyCaptureError = false
     var startTime = Date()
     var baseline = CMClockGetTime(CMClockGetHostTimeClock()).seconds
     var finishing = false
@@ -503,6 +504,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
                     stopButton?.isEnabled = true
                 } else {
                     durationLabel.stringValue = savedTracks.isEmpty ? "No audio was saved." : "Some required audio is missing."
+                    quitAfterEmptyCaptureError = savedTracks.isEmpty
                 }
                 window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
@@ -646,7 +648,11 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
     }
-    @objc func showProcessing() { window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    @objc func showProcessing() {
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
     @objc func showMeetingLibrary() {
         if meetingLibrary == nil { meetingLibrary = MeetingLibraryWindow(cache: cacheDirectory) }
         meetingLibrary?.open(meetingID: directory?.lastPathComponent)
@@ -702,6 +708,26 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
             titleLabel.stringValue = "Recording stopped"
             detailLabel.stringValue = label + "\n\nNotes, transcript, and recording will be saved to Meetings automatically. You can close this window."
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        if directory != nil || CommandLine.arguments.contains("--preview-indicator") {
+            // Finder can send an ordinary open to a recorder helper with the same bundle ID.
+            // Route the click to a setup instance without forwarding capture or retry arguments.
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.arguments = ["--cache", cacheDirectory.path]
+            NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
+        } else if CommandLine.arguments.contains("--meetings") {
+            showMeetingLibrary()
+        } else {
+            showDetectionSettings()
+        }
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        quitAfterEmptyCaptureError
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -779,8 +805,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     }
 
     @objc func showDetectionSettings() {
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        showProcessing()
     }
     @objc func quitDetection() {
         detectionEnabled = false

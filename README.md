@@ -87,6 +87,8 @@ The optional detector requires macOS Accessibility. Enable **MeetingRecorder** i
 
 Background detection checks existing authorization without opening setup windows or requesting permission. Its menu bar settings provide an explicit **Enable Accessibility** action. macOS stores the grant; the plugin cannot grant itself permission. Grant access to the installed recorder copy that Codex actually launches.
 
+For daily use, open the recorder with the project's **Run** action. It uses the installed recorder when the desktop plugin is installed, so the launcher and Codex use the same app. Use `--build-only` to compile the workspace copy. If an enabled **MeetingRecorder** permission still fails, check the entry with **Show in Finder**. For the default marketplace install, use the app under `~/.codex/plugins/cache/ai-meeting-notes-local/ai-meeting-notes/<version>/bin/`. After granting access to that copy, quit and reopen the recorder.
+
 Builds reuse the existing verified bundle when sources, compiler, target, and signing identity are unchanged. This preserves the app's identity during ordinary rebuild commands and restarts. Code changes in an ad hoc build can still require authorization again. For permission continuity across updates, sign with your Apple Development or Developer ID certificate:
 
 ```sh

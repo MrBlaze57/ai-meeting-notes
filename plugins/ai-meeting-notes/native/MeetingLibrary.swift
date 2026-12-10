@@ -36,7 +36,12 @@ private struct LibraryTranscript: Decodable {
         let start: Double?
         let text: String
     }
+    let revision: String?
     let segments: [Segment]
+}
+
+private struct LibraryNotes: Decodable {
+    let transcript_revision: String
 }
 
 private struct PlaybackFile: Identifiable {
@@ -48,6 +53,8 @@ private struct PlaybackFile: Identifiable {
 private struct LibraryEntry: Identifiable {
     let meeting: LibraryMeeting
     let transcript: URL?
+    let notes: URL?
+    let noteRevision: URL?
     let audio: [PlaybackFile]
     let page: URL?
     let captureEndedWithError: Bool
@@ -61,6 +68,7 @@ private struct LibraryEntry: Identifiable {
         let publication = readLibraryJSON(LibraryPublication.self, at: folder.appendingPathComponent("publication.json"))
         let page = publication?.state == "complete" ? spacesPageURL(publication?.page_url) : nil
         let transcript = localFile("transcript.json", in: folder)
+        let notes = localFile("notes.md", in: folder)
         let audio: [PlaybackFile]
         if let mixed = localFile("audio.wav", in: folder) {
             audio = [PlaybackFile(title: "Meeting audio", url: mixed)]
@@ -73,9 +81,11 @@ private struct LibraryEntry: Identifiable {
                 localFile(name, in: folder).map { PlaybackFile(title: title, url: $0) }
             }
         }
-        guard transcript != nil || !audio.isEmpty || page != nil else { return nil }
+        guard transcript != nil || notes != nil || !audio.isEmpty || page != nil else { return nil }
         self.meeting = meeting
         self.transcript = transcript
+        self.notes = notes
+        self.noteRevision = localFile("notes.json", in: folder)
         self.audio = audio
         self.page = page
         self.captureEndedWithError = recording?.state == "error"
@@ -114,6 +124,7 @@ private final class LibraryModel: ObservableObject {
     @Published var search = ""
     @Published var selection: String? { didSet { if oldValue != selection { loadSelection() } } }
     @Published private(set) var track: URL?
+    @Published private(set) var notes: String?
     @Published private(set) var transcript: String?
     @Published private(set) var playbackError: String?
     @Published private(set) var duration = 0.0
@@ -150,13 +161,19 @@ private final class LibraryModel: ObservableObject {
     }
 
     private func loadSelection() {
-        transcript = selected?.transcript.flatMap { url in
-            readLibraryJSON(LibraryTranscript.self, at: url)?.segments.map { segment in
-                guard let start = segment.start else { return segment.text }
-                return "\(timeLabel(start))  \(segment.text)"
-            }.joined(separator: "\n\n")
+        let entry = selected
+        let document = entry?.transcript.flatMap { readLibraryJSON(LibraryTranscript.self, at: $0) }
+        transcript = document?.segments.map { segment in
+            guard let start = segment.start else { return segment.text }
+            return "\(timeLabel(start))  \(segment.text)"
+        }.joined(separator: "\n\n")
+        notes = entry?.notes.flatMap { url in
+            if let revision = document?.revision, let revisionURL = entry?.noteRevision,
+               let saved = readLibraryJSON(LibraryNotes.self, at: revisionURL),
+               saved.transcript_revision != revision { return nil }
+            return try? String(contentsOf: url, encoding: .utf8)
         }
-        loadAudio(selected?.audio.first?.url)
+        loadAudio(entry?.audio.first?.url)
     }
 
     func loadAudio(_ url: URL?) {
@@ -283,27 +300,80 @@ private struct MeetingLibraryView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 audioControls(entry)
-                Divider()
-                Text("Transcript").font(.headline)
-                if let transcript = model.transcript, !transcript.isEmpty {
-                    ScrollView {
-                        Text(transcript)
-                            .textSelection(.enabled)
-                            .lineSpacing(4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .id(entry.id)
-                    .accessibilityLabel("Meeting transcript")
-                } else {
-                    Text(entry.page == nil ? "No local transcript is available yet." : "Read the transcript in Spaces.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                TabView {
+                    notesContent(entry).tabItem { Text("Notes") }
+                    transcriptContent(entry).tabItem { Text("Transcript") }
                 }
+                .id(entry.id)
             }
             .padding(22)
         } else {
             Text("Select a meeting").foregroundStyle(.secondary)
         }
+    }
+
+    @ViewBuilder private func notesContent(_ entry: LibraryEntry) -> some View {
+        if let notes = model.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let lines = notes.split(whereSeparator: \.isNewline)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(lines.indices, id: \.self) { index in
+                        noteLine(lines[index])
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            }
+            .accessibilityLabel("Meeting notes")
+        } else {
+            missingContent(entry.page == nil ? "No local notes are available yet." : "Read the latest notes in Spaces.")
+        }
+    }
+
+    @ViewBuilder private func noteLine(_ line: Substring) -> some View {
+        if line.hasPrefix("## ") {
+            Text(line.dropFirst(3)).font(.headline).accessibilityAddTraits(.isHeader)
+                .padding(.top, 5)
+        } else if line.hasPrefix("### ") {
+            Text(line.dropFirst(4)).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        } else if line.hasPrefix("- ") {
+            let task = line.hasPrefix("- [ ] ")
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(task ? "☐" : "•").accessibilityHidden(true)
+                noteText(line.dropFirst(task ? 6 : 2))
+            }
+        } else {
+            noteText(line)
+        }
+    }
+
+    private func noteText(_ line: Substring) -> Text {
+        let markdown = String(line)
+        let inline = try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        return Text(inline ?? AttributedString(markdown))
+    }
+
+    @ViewBuilder private func transcriptContent(_ entry: LibraryEntry) -> some View {
+        if let transcript = model.transcript, !transcript.isEmpty {
+            ScrollView {
+                Text(transcript)
+                    .textSelection(.enabled)
+                    .lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            }
+            .accessibilityLabel("Meeting transcript")
+        } else {
+            missingContent(entry.page == nil ? "No local transcript is available yet." : "Read the transcript in Spaces.")
+        }
+    }
+
+    private func missingContent(_ message: String) -> some View {
+        Text(message)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(14)
     }
 
     private func audioControls(_ entry: LibraryEntry) -> some View {
