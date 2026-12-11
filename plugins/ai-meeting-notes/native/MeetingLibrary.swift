@@ -12,6 +12,35 @@ private struct LibraryMeeting: Identifiable, Decodable {
         case id, title
         case date = "meeting_date"
     }
+
+    var displayDate: String { LibraryDate.format(date, as: LibraryDate.full) }
+}
+
+private enum LibraryDate {
+    static let input: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static let full = localized("MMMMdyyyy")
+    static let day = localized("MMMMd")
+    static let month = localized("MMMMyyyy")
+
+    static func format(_ value: String, as formatter: DateFormatter) -> String {
+        input.date(from: value).map { formatter.string(from: $0) } ?? value
+    }
+
+    private static func localized(_ template: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.timeZone = .gmt
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        return formatter
+    }
 }
 
 private struct LibraryRecording: Decodable {
@@ -117,15 +146,85 @@ private func timeLabel(_ seconds: Double) -> String {
     return String(format: "%d:%02d", total / 60, total % 60)
 }
 
+private enum LibraryDocument: String, CaseIterable {
+    case notes = "Notes"
+    case transcript = "Transcript"
+
+    var icon: String {
+        switch self {
+        case .notes: "doc.text"
+        case .transcript: "text.alignleft"
+        }
+    }
+}
+
+private enum LibraryAppearance: String, CaseIterable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+
+    var windowAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+private enum LibraryAccent: String, CaseIterable {
+    case system = "System"
+    case blue = "Blue"
+    case teal = "Teal"
+    case indigo = "Indigo"
+
+    var color: Color {
+        switch self {
+        case .system: .accentColor
+        case .blue: adaptive(light: 0x2359C4, dark: 0x8AB4FF)
+        case .teal: adaptive(light: 0x006A70, dark: 0x72D9CE)
+        case .indigo: adaptive(light: 0x5143A7, dark: 0xBBAEFF)
+        }
+    }
+
+    private func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
+                           green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
+    }
+}
+
+private enum LibraryTextSize: String, CaseIterable {
+    case small = "Small"
+    case standard = "Standard"
+    case large = "Large"
+
+    var points: CGFloat {
+        switch self {
+        case .small: 13
+        case .standard: 15
+        case .large: 18
+        }
+    }
+}
+
 private final class LibraryModel: ObservableObject {
     @Published private(set) var entries: [LibraryEntry] = []
     @Published private(set) var directoryError: String?
     @Published private(set) var spaces: URL?
     @Published var search = ""
-    @Published var selection: String? { didSet { if oldValue != selection { loadSelection() } } }
+    @Published var selection: String? {
+        didSet {
+            if oldValue != selection { loadSelection(resetDocument: true) }
+        }
+    }
+    @Published var document = LibraryDocument.notes
     @Published private(set) var track: URL?
     @Published private(set) var notes: String?
-    @Published private(set) var transcript: String?
+    @Published private(set) var transcript: [LibraryTranscript.Segment] = []
     @Published private(set) var playbackError: String?
     @Published private(set) var duration = 0.0
     @Published private(set) var position = 0.0
@@ -160,18 +259,19 @@ private final class LibraryModel: ObservableObject {
         if selection == next { loadSelection() } else { selection = next }
     }
 
-    private func loadSelection() {
+    private func loadSelection(resetDocument: Bool = false) {
         let entry = selected
-        let document = entry?.transcript.flatMap { readLibraryJSON(LibraryTranscript.self, at: $0) }
-        transcript = document?.segments.map { segment in
-            guard let start = segment.start else { return segment.text }
-            return "\(timeLabel(start))  \(segment.text)"
-        }.joined(separator: "\n\n")
+        let sourceTranscript = entry?.transcript.flatMap { readLibraryJSON(LibraryTranscript.self, at: $0) }
+        transcript = sourceTranscript?.segments ?? []
         notes = entry?.notes.flatMap { url in
-            if let revision = document?.revision, let revisionURL = entry?.noteRevision,
+            if let revision = sourceTranscript?.revision, let revisionURL = entry?.noteRevision,
                let saved = readLibraryJSON(LibraryNotes.self, at: revisionURL),
                saved.transcript_revision != revision { return nil }
-            return try? String(contentsOf: url, encoding: .utf8)
+            let saved = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            return saved?.isEmpty == false ? saved : nil
+        }
+        if resetDocument {
+            document = notes == nil && !transcript.isEmpty ? .transcript : .notes
         }
         loadAudio(entry?.audio.first?.url)
     }
@@ -230,117 +330,307 @@ private final class LibraryModel: ObservableObject {
 
 private struct MeetingLibraryView: View {
     @ObservedObject var model: LibraryModel
-    private let clock = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    var setAppearance: (NSAppearance?) -> Void = { _ in }
+    @AppStorage("meetings.appearance") private var appearance = LibraryAppearance.system
+    @AppStorage("meetings.accent") private var accent = LibraryAccent.system
+    @AppStorage("meetings.textSize") private var textSize = LibraryTextSize.standard
+    @AppStorage("meetings.motion") private var motion = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var animation: Animation? {
+        motion && !reduceMotion ? .easeInOut(duration: 0.19) : nil
+    }
 
     var body: some View {
         HSplitView {
-            sidebar.frame(minWidth: 220, idealWidth: 260, maxWidth: 360)
-            detail.frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            sidebar.frame(minWidth: 225, idealWidth: 260, maxWidth: 300)
+            detail.frame(minWidth: 510, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onReceive(clock) { _ in model.updatePlayback() }
+        .tint(accent.color)
+        .onChange(of: appearance, initial: true) { _, value in setAppearance(value.windowAppearance) }
     }
 
     private var sidebar: some View {
-        VStack(spacing: 12) {
+        let search = model.search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = model.entries.filter { entry in
+            search.isEmpty || entry.meeting.title.localizedCaseInsensitiveContains(search)
+                || entry.meeting.date.contains(search) || entry.meeting.displayDate.localizedCaseInsensitiveContains(search)
+        }
+        let months = Dictionary(grouping: filtered) { String($0.meeting.date.prefix(7)) }
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Meetings").font(.title2.bold())
+                Text("Meetings").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { model.reload() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel("Refresh meetings")
-                    .help("Refresh meetings")
-            }
-            TextField("Search meetings", text: $model.search)
-                .accessibilityLabel("Search meetings")
-            List(selection: $model.selection) {
-                ForEach(filteredEntries) { entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.meeting.title).font(.body.weight(.medium)).lineLimit(2)
-                        Text(entry.meeting.date).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 5)
-                    .tag(entry.id)
+                Button { model.reload() } label: {
+                    Label("Refresh meetings", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                 }
+                .buttonStyle(.borderless)
+                .help("Refresh meetings")
+                displayMenu
             }
-            .listStyle(.sidebar)
-            if filteredEntries.isEmpty {
-                Text(model.directoryError ?? (model.search.isEmpty ? "No meetings saved on this Mac." : "No matching meetings."))
-                    .font(.callout).foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            searchField
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+
+            if filtered.isEmpty {
+                Text(model.directoryError ?? (search.isEmpty ? "No meetings saved on this Mac." : "No matching meetings."))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding()
+            } else {
+                List(selection: $model.selection) {
+                    ForEach(months.keys.sorted(by: >), id: \.self) { key in
+                        if let entries = months[key], let first = entries.first {
+                            Section(LibraryDate.format(first.meeting.date, as: LibraryDate.month)) {
+                                ForEach(entries) { entry in
+                                    meetingRow(entry)
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
             }
+
             if let spaces = model.spaces {
-                Link("Meetings in Spaces", destination: spaces)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+                Link(destination: spaces) {
+                    Label("Meetings in Spaces", systemImage: "arrow.up.right")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .foregroundStyle(accent.color)
+                .padding(14)
             }
         }
-        .padding(16)
+        .background(.regularMaterial)
     }
 
-    private var filteredEntries: [LibraryEntry] {
-        let search = model.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !search.isEmpty else { return model.entries }
-        return model.entries.filter {
-            $0.meeting.title.localizedCaseInsensitiveContains(search) || $0.meeting.date.contains(search)
+    private var displayMenu: some View {
+        Menu {
+            Picker("Appearance", selection: $appearance) {
+                ForEach(LibraryAppearance.allCases, id: \.self) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            Picker("Accent color", selection: $accent) {
+                ForEach(LibraryAccent.allCases, id: \.self) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            Picker("Reading size", selection: $textSize) {
+                ForEach(LibraryTextSize.allCases, id: \.self) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            Divider()
+            Toggle("Animate transitions", isOn: $motion)
+                .disabled(reduceMotion)
+        } label: {
+            Label("Display settings", systemImage: "slider.horizontal.3")
+                .labelStyle(.iconOnly)
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Display settings")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Search meetings", text: $model.search)
+                .textFieldStyle(.plain)
+                .accessibilityLabel("Search meetings")
+                .onExitCommand { model.search = "" }
+            if !model.search.isEmpty {
+                Button { model.search = "" } label: {
+                    Label("Clear search", systemImage: "xmark.circle.fill")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Clear search")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func meetingRow(_ entry: LibraryEntry) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: entry.audio.isEmpty ? "doc.text" : "waveform")
+                .font(.system(size: 13))
+                .frame(width: 17)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.meeting.title).font(.body.weight(.medium)).lineLimit(1)
+                Text(LibraryDate.format(entry.meeting.date, as: LibraryDate.day))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 5)
+        .tag(entry.id)
     }
 
     @ViewBuilder private var detail: some View {
         if let entry = model.selected {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(entry.meeting.title).font(.title2.bold()).textSelection(.enabled)
-                        Text(entry.meeting.date).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let page = entry.page {
-                        Link(destination: page) { Label("Open in Spaces", systemImage: "arrow.up.right") }
-                    }
-                }
-                if entry.captureEndedWithError {
-                    Label("Capture ended early. This meeting shows the audio that was saved.", systemImage: "info.circle")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                audioControls(entry)
-                TabView {
-                    notesContent(entry).tabItem { Text("Notes") }
-                    transcriptContent(entry).tabItem { Text("Transcript") }
-                }
-                .id(entry.id)
+            VStack(spacing: 0) {
+                meetingHeader(entry)
+                MeetingReadingPane(notes: model.notes, transcript: model.transcript,
+                                   hasSpacesPage: entry.page != nil, document: $model.document,
+                                   accent: accent.color, textSize: textSize, animation: animation)
+                    .id(entry.id)
+                MeetingPlaybackBar(model: model, entry: entry, accent: accent.color, animation: animation)
             }
-            .padding(22)
         } else {
-            Text("Select a meeting").foregroundStyle(.secondary)
+            ContentUnavailableView("Select a meeting", systemImage: "text.bubble")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    @ViewBuilder private func notesContent(_ entry: LibraryEntry) -> some View {
-        if let notes = model.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    private func meetingHeader(_ entry: LibraryEntry) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(entry.meeting.displayDate)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(entry.meeting.title)
+                        .font(.system(size: 27, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+                Spacer(minLength: 0)
+                if let page = entry.page {
+                    Link(destination: page) {
+                        Label("Open in Spaces", systemImage: "arrow.up.right")
+                    }
+                    .buttonStyle(.bordered)
+                    .foregroundStyle(accent.color)
+                    .fixedSize()
+                }
+            }
+
+            if entry.captureEndedWithError {
+                Label("Capture ended early. This meeting shows the audio that was saved.", systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+    }
+}
+
+private struct MeetingReadingPane: View {
+    let notes: String?
+    let transcript: [LibraryTranscript.Segment]
+    let hasSpacesPage: Bool
+    let document: Binding<LibraryDocument>
+    let accent: Color
+    let textSize: LibraryTextSize
+    let animation: Animation?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                ForEach(LibraryDocument.allCases, id: \.self) { option in
+                    documentButton(option)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Meeting document")
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+
+            Divider()
+
+            ZStack(alignment: .topLeading) {
+                selectedContent
+                    .id(document.wrappedValue)
+                    .transition(.opacity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func documentButton(_ option: LibraryDocument) -> some View {
+        let selected = document.wrappedValue == option
+        return Button {
+            guard !selected else { return }
+            withAnimation(animation) { document.wrappedValue = option }
+        } label: {
+            Label(option.rawValue, systemImage: option.icon)
+                .font(.subheadline.weight(selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Color.primary : .secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(selected ? accent.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var selectedContent: some View {
+        switch document.wrappedValue {
+        case .notes: notesContent
+        case .transcript: transcriptContent
+        }
+    }
+
+    @ViewBuilder private var notesContent: some View {
+        if let notes {
             let lines = notes.split(whereSeparator: \.isNewline)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 9) {
                     ForEach(lines.indices, id: \.self) { index in
                         noteLine(lines[index])
                     }
                 }
+                .font(.system(size: textSize.points))
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .lineSpacing(4)
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .accessibilityLabel("Meeting notes")
         } else {
-            missingContent(entry.page == nil ? "No local notes are available yet." : "Read the latest notes in Spaces.")
+            emptyDocument("No local notes", icon: "doc.text", guidance: hasSpacesPage ? "Read the latest notes in Spaces." : nil)
         }
     }
 
     @ViewBuilder private func noteLine(_ line: Substring) -> some View {
         if line.hasPrefix("## ") {
-            Text(line.dropFirst(3)).font(.headline).accessibilityAddTraits(.isHeader)
-                .padding(.top, 5)
+            noteText(line.dropFirst(3))
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 7)
         } else if line.hasPrefix("### ") {
-            Text(line.dropFirst(4)).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            noteText(line.dropFirst(4))
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 2)
         } else if line.hasPrefix("- ") {
             let task = line.hasPrefix("- [ ] ")
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(task ? "☐" : "•").accessibilityHidden(true)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(task ? "☐" : "•")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 noteText(line.dropFirst(task ? 6 : 2))
             }
         } else {
@@ -354,57 +644,115 @@ private struct MeetingLibraryView: View {
         return Text(inline ?? AttributedString(markdown))
     }
 
-    @ViewBuilder private func transcriptContent(_ entry: LibraryEntry) -> some View {
-        if let transcript = model.transcript, !transcript.isEmpty {
+    @ViewBuilder private var transcriptContent: some View {
+        if transcript.isEmpty {
+            emptyDocument("No local transcript", icon: "text.alignleft", guidance: hasSpacesPage ? "Read the transcript in Spaces." : nil)
+        } else {
             ScrollView {
-                Text(transcript)
-                    .textSelection(.enabled)
-                    .lineSpacing(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(transcript.indices, id: \.self) { index in
+                        let segment = transcript[index]
+                        HStack(alignment: .firstTextBaseline, spacing: 14) {
+                            Text(segment.start.map(timeLabel) ?? "")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 54, alignment: .leading)
+                                .accessibilityHidden(segment.start == nil)
+                            Text(segment.text)
+                                .font(.system(size: textSize.points))
+                                .lineSpacing(4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .accessibilityLabel("Meeting transcript")
-        } else {
-            missingContent(entry.page == nil ? "No local transcript is available yet." : "Read the transcript in Spaces.")
         }
     }
 
-    private func missingContent(_ message: String) -> some View {
-        Text(message)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(14)
+    private func emptyDocument(_ title: String, icon: String, guidance: String?) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: icon)
+        } description: {
+            if let guidance { Text(guidance) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct MeetingPlaybackBar: View {
+    @ObservedObject var model: LibraryModel
+    let entry: LibraryEntry
+    let accent: Color
+    let animation: Animation?
+    private let clock = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 14) {
+                if model.duration > 0 {
+                    playButton
+                    VStack(alignment: .leading, spacing: 4) {
+                        trackLabel
+                        Slider(value: Binding(get: { model.position }, set: { model.seek(to: $0) }), in: 0...model.duration)
+                            .accessibilityLabel("Playback position")
+                            .accessibilityValue("\(timeLabel(model.position)) of \(timeLabel(model.duration))")
+                    }
+                    Text("\(timeLabel(model.position)) / \(timeLabel(model.duration))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                } else {
+                    Label(model.playbackError ?? (entry.page == nil ? "No recording is available on this Mac." : "Any recording for this meeting is available in Spaces."),
+                          systemImage: "waveform")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if entry.audio.count > 1 { trackLabel }
+                }
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            if model.duration > 0, let error = model.playbackError {
+                Text(error).font(.callout).foregroundStyle(.secondary)
+                    .padding(.bottom, 12)
+            }
+        }
+        .background(.bar)
+        .onReceive(clock) { _ in model.updatePlayback() }
     }
 
-    private func audioControls(_ entry: LibraryEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if entry.audio.count > 1 {
-                Picker("Audio track", selection: Binding(get: { model.track }, set: { model.loadAudio($0) })) {
-                    ForEach(entry.audio) { file in Text(file.title).tag(Optional(file.url)) }
-                }
+    private var playButton: some View {
+        Button { withAnimation(animation) { model.togglePlayback() } } label: {
+            Image(systemName: model.playing ? "pause.fill" : "play.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .contentTransition(animation == nil ? .identity : .symbolEffect(.replace))
+                .foregroundStyle(accent)
+                .frame(width: 36, height: 36)
+                .background(accent.opacity(0.15), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(model.playing ? "Pause recording" : "Play recording")
+        .help(model.playing ? "Pause recording" : "Play recording")
+    }
+
+    @ViewBuilder private var trackLabel: some View {
+        if entry.audio.count > 1 {
+            Picker("Audio track", selection: Binding(get: { model.track }, set: { model.loadAudio($0) })) {
+                ForEach(entry.audio) { file in Text(file.title).tag(Optional(file.url)) }
             }
-            if model.duration > 0 {
-                HStack(spacing: 12) {
-                    Button { model.togglePlayback() } label: {
-                        Image(systemName: model.playing ? "pause.fill" : "play.fill")
-                            .frame(width: 21, height: 21)
-                    }
-                    .accessibilityLabel(model.playing ? "Pause recording" : "Play recording")
-                    .help(model.playing ? "Pause recording" : "Play recording")
-                    Slider(value: Binding(get: { model.position }, set: { model.seek(to: $0) }), in: 0...model.duration)
-                        .accessibilityLabel("Playback position")
-                    Text("\(timeLabel(model.position)) / \(timeLabel(model.duration))")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        .accessibilityLabel("Playback time")
-                        .accessibilityValue("\(timeLabel(model.position)) of \(timeLabel(model.duration))")
-                }
-            }
-            if let error = model.playbackError {
-                Text(error).font(.callout).foregroundStyle(.secondary)
-            } else if entry.audio.isEmpty {
-                Text(entry.page == nil ? "No recording is available on this Mac." : "Any recording for this meeting is available in Spaces.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
+            .labelsHidden()
+            .fixedSize()
+        } else {
+            Text(entry.audio.first?.title ?? "Recording")
+                .font(.caption.weight(.semibold))
         }
     }
 }
@@ -415,12 +763,14 @@ final class MeetingLibraryWindow: NSWindowController, NSWindowDelegate {
     init(cache: URL) {
         let model = LibraryModel(cache: cache)
         self.model = model
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 620),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 690),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Meetings"
-        window.contentMinSize = NSSize(width: 725, height: 390)
+        window.contentMinSize = NSSize(width: 750, height: 430)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: MeetingLibraryView(model: model))
+        window.contentView = NSHostingView(rootView: MeetingLibraryView(model: model) { [weak window] appearance in
+            window?.appearance = appearance
+        })
         window.center()
         super.init(window: window)
         window.delegate = self
