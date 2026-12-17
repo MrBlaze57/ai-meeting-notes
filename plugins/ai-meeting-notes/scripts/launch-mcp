@@ -2,4 +2,18 @@
 set -eu
 TASK_PLUGIN_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-exec python3 "$TASK_PLUGIN_ROOT/server/main.py" --stdio --start-watcher
+export PYTHONDONTWRITEBYTECODE=1
+# The unified installer pins either the approved developer or this exact local build.
+# Refuse a missing or replaced app instead of silently using a second recorder.
+TARGET="$TASK_PLUGIN_ROOT/.build/launcher-target.json"
+if [ -f "$TARGET" ]; then
+    APP=$(/usr/bin/plutil -extract app raw "$TARGET")
+    REQUIREMENT=$(/usr/bin/plutil -extract requirement raw "$TARGET")
+    case "$APP" in
+        "/Applications/AI Meeting Notes.app"|"$HOME/Applications/AI Meeting Notes.app") ;;
+        *) echo "Unexpected unified app path. Reinstall AI Meeting Notes." >&2; exit 1 ;;
+    esac
+    /usr/bin/codesign --verify --deep --strict -R="$REQUIREMENT" "$APP"
+    TASK_PLUGIN_ROOT="$APP/Contents/Resources/MeetingRuntime"
+fi
+exec python3 -B "$TASK_PLUGIN_ROOT/server/main.py" --stdio --start-watcher

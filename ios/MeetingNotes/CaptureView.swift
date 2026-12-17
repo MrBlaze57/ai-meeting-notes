@@ -4,64 +4,59 @@ import UIKit
 
 @MainActor
 struct CaptureView: View {
-    let archive: PhoneArchive
-    let onSave: (PhoneMeeting) -> Void
+    let capture: PhoneCapture
+    let destination: MacDestination?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var title = ""
-    @State private var waiting = false
-    @State private var active: PhoneMeeting?
-    @State private var recorder: AVAudioRecorder?
     @State private var elapsed = 0.0
-    @State private var levels: [Double] = Array(repeating: 0, count: 24)
-    @State private var problem: String?
-    @State private var previousIdleTimer = false
+    @State private var levels = Array(repeating: 0.0, count: 32)
+    @State private var markProblem: String?
+    @State private var startTask: Task<Void, Never>?
+    @State private var send: Bool
+    @State private var review: Bool
     @FocusState private var editing: Bool
+
+    init(capture: PhoneCapture, destination: MacDestination?) {
+        self.capture = capture
+        self.destination = destination
+        _send = State(initialValue: destination?.automatic ?? false)
+        _review = State(initialValue: destination?.review ?? false)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
-                    if let active {
-                        Text(active.title).font(.headline)
-                        Text(Duration.seconds(elapsed).formatted(.time(pattern: .hourMinuteSecond)))
-                            .font(.system(.largeTitle, design: .rounded, weight: .semibold))
-                            .monospacedDigit()
-                        HStack(spacing: 4) {
-                            ForEach(levels.indices, id: \.self) { i in
-                                Capsule().fill(.red).frame(width: 5, height: 4 + 60 * levels[i])
-                            }
-                        }
-                        .frame(height: 66)
-                        .accessibilityHidden(true)
-                        Label("Recording microphone", systemImage: "record.circle.fill")
-                            .font(.headline).foregroundStyle(.red)
+                    if let item = capture.active {
+                        recording(item)
                     } else {
-                        Image(systemName: "mic.circle.fill")
-                            .font(.system(size: 64))
-                            .foregroundStyle(.indigo)
-                            .accessibilityHidden(true)
-                        TextField("Meeting title (optional)", text: $title)
-                            .focused($editing)
-                            .textFieldStyle(.roundedBorder)
-                            .submitLabel(.done)
-                            .disabled(waiting)
-                        Text("Ask everyone for permission before you start. This records only the iPhone microphone.")
+                        setup
                     }
-                    Text("Keep this screen open. Locking your phone or leaving the app stops recording and keeps any available audio.")
-                        .foregroundStyle(.secondary)
-                    if let problem { Text(problem).foregroundStyle(.red) }
+                    if let message = capture.problem ?? markProblem {
+                        Text(message).foregroundStyle(.red)
+                        if AVAudioApplication.shared.recordPermission == .denied,
+                           let settings = URL(string: UIApplication.openSettingsURLString) {
+                            Button("Open Settings") { openURL(settings) }
+                        }
+                    }
+                    if let warning = capture.liveWarning {
+                        Text(warning).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 .multilineTextAlignment(.center)
                 .padding(24)
             }
-            .navigationTitle(active == nil ? "In person" : "Recording")
+            .navigationTitle(capture.active == nil ? "In person" : "Recording")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if active == nil {
+                if capture.active == nil {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") {
-                            waiting = false
+                            startTask?.cancel()
+                            capture.cancelRequest()
                             dismiss()
                         }
                     }
@@ -69,118 +64,104 @@ struct CaptureView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 Button {
-                    if active != nil {
-                        finish(interrupted: false)
+                    if let item = capture.active {
+                        capture.stop(item.id)
                     } else {
                         editing = false
-                        waiting = true
-                        Task { await start() }
+                        startTask = Task { await capture.start(title: title, sendTo: send ? destination?.id : nil, review: review) }
                     }
                 } label: {
-                    Label(active == nil ? (waiting ? "Requesting access…" : "Start recording") : "Stop and save",
-                          systemImage: active == nil ? "record.circle" : "stop.fill")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 34)
+                    Label(capture.active == nil ? (capture.waiting ? "Requesting access…" : "Start recording") : "Stop and save",
+                          systemImage: capture.active == nil ? "record.circle" : "stop.fill")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .tint(.red)
-                .disabled(waiting)
+                .disabled(capture.waiting)
                 .padding()
                 .background(.bar)
             }
         }
         .interactiveDismissDisabled()
-        .onChange(of: scenePhase) { _, state in
-            if state == .background {
-                waiting = false
-                finish(interrupted: true)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
-            if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-               AVAudioSession.InterruptionType(rawValue: raw) == .began {
-                finish(interrupted: true)
-            }
-        }
         .onDisappear {
-            waiting = false
-            finish(interrupted: true)
+            startTask?.cancel()
+            capture.cancelRequest()
         }
-        .task(id: active?.id) {
-            guard active != nil else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                guard active != nil else { return }
-                guard let recorder, recorder.isRecording else {
-                    finish(interrupted: true)
-                    return
-                }
-                elapsed = recorder.currentTime
-                recorder.updateMeters()
-                let level = Double(recorder.averagePower(forChannel: 0))
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { capture.cancelRequest() }
+        }
+        .task(id: scenePhase == .active ? capture.active?.id : nil) {
+            guard let id = capture.active?.id, scenePhase == .active else { return }
+            while !Task.isCancelled && capture.active?.id == id {
+                elapsed = capture.microphone.elapsed
                 levels.removeFirst()
-                levels.append(min(1, max(0, (level + 55) / 55)))
+                levels.append(capture.microphone.level)
+                do { try await Task.sleep(for: .milliseconds(reduceMotion ? 500 : 100)) } catch { return }
             }
         }
     }
 
-    private func start() async {
-        guard waiting, active == nil else { return }
-        defer { waiting = false }
-        problem = nil
-        let granted = await AVAudioApplication.requestRecordPermission()
-        guard waiting, !Task.isCancelled else { return }
-        guard granted else {
-            problem = "To record, allow microphone access for AI Meeting Notes in Settings."
-            return
-        }
-        guard UIApplication.shared.applicationState == .active else {
-            problem = "Return to the app and tap Start recording."
-            return
-        }
-
-        let session = AVAudioSession.sharedInstance()
-        var item = PhoneMeeting(title: title, audioExtension: "m4a")
-        item.capture = .pending
-        do {
-            try session.setCategory(.record, mode: .default)
-            try session.setActive(true)
-            try archive.save(item)
-            guard let target = archive.audio(item) else { throw PhoneArchiveError.invalidEntry }
-            let input = try AVAudioRecorder(url: target, settings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 44100,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 96000
-            ])
-            input.isMeteringEnabled = true
-            guard input.prepareToRecord(), input.record() else {
-                throw PhoneArchiveError.missingAudio
+    private var setup: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "mic.circle.fill")
+                .font(.system(size: 70))
+                .foregroundStyle(.indigo.gradient)
+                .accessibilityHidden(true)
+            TextField("Meeting title (optional)", text: $title)
+                .focused($editing)
+                .textFieldStyle(.roundedBorder)
+                .submitLabel(.done)
+            Text("Ask everyone for permission before you start. The iPhone microphone keeps recording when you lock the screen or leave this app.")
+                .foregroundStyle(.secondary)
+            if let destination {
+                VStack(alignment: .leading, spacing: 14) {
+                    Toggle("Send to Mac after Stop", isOn: $send)
+                    if send {
+                        Toggle("Review before publishing", isOn: $review)
+                        Text("Audio, title and date go to \(destination.name). Anyone with folder access can read them. Your Mac may process and publish automatically if review is off.")
+                            .font(.footnote)
+                            .multilineTextAlignment(.leading)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding()
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
             }
-            recorder = input
-            active = item
-            previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
-            UIApplication.shared.isIdleTimerDisabled = true
-        } catch {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            // record() has not succeeded yet, so this can only be our empty setup file.
-            try? archive.remove(item.id)
-            problem = "Recording couldn’t start. \(error.localizedDescription)"
         }
+        .disabled(capture.waiting)
     }
 
-    private func finish(interrupted: Bool) {
-        guard var item = active else { return }
-        active = nil
-        recorder?.stop()
-        recorder = nil
-        UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        // The pending receipt already exists on disk. If saving its final state fails,
-        // the next launch will still surface the interrupted meeting for recovery.
-        let duration = archive.audio(item).flatMap { try? AVAudioPlayer(contentsOf: $0).duration } ?? 0
-        item.capture = !interrupted && duration.isFinite && duration > 0 ? .saved : .interrupted
-        do { try archive.save(item) } catch { item.capture = .interrupted }
-        onSave(item)
-        dismiss()
+    private func recording(_ item: PhoneMeeting) -> some View {
+        VStack(spacing: 20) {
+            Text(item.title).font(.headline)
+            Text(Duration.seconds(elapsed).formatted(.time(pattern: .hourMinuteSecond)))
+                .font(.system(size: 48, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .minimumScaleFactor(0.65)
+                .lineLimit(1)
+                .contentTransition(reduceMotion ? .identity : .numericText())
+            HStack(spacing: 3) {
+                ForEach(levels.indices, id: \.self) { index in
+                    Capsule().fill(.red.gradient).frame(maxWidth: 6).frame(height: 4 + 60 * levels[index])
+                }
+            }
+            .frame(height: 68)
+            .accessibilityElement()
+            .accessibilityLabel("Microphone level")
+            .accessibilityValue("\(Int((levels.last ?? 0) * 100)) percent")
+            Label("Recording microphone", systemImage: "record.circle.fill")
+                .font(.headline).foregroundStyle(.red)
+            Button {
+                do { try capture.mark(item.id) }
+                catch { markProblem = error.localizedDescription }
+            } label: {
+                Label("Bookmark · \(item.bookmarks?.count ?? 0)", systemImage: "bookmark.fill")
+            }
+            .buttonStyle(.bordered)
+            Text("Keep recording with the screen locked. Use Stop here, on the Live Activity, or ask Siri to stop recording in AI Meeting Notes.")
+                .foregroundStyle(.secondary)
+            if send { Label(review ? "Review on Mac" : "Send after Stop", systemImage: "laptopcomputer") }
+        }
     }
 }

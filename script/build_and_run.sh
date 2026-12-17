@@ -13,6 +13,25 @@ esac
 if [[ "$MODE" == run || "$MODE" == --verify ]]; then
   RECORDER_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$TASK_PLUGIN_ROOT/plugin.json")"
   INSTALLED_PLUGIN="${CODEX_HOME:-$HOME/.codex}/plugins/cache/ai-meeting-notes-local/ai-meeting-notes/$RECORDER_VERSION"
+  PIN="$INSTALLED_PLUGIN/.build/launcher-target.json"
+  if [[ -f "$PIN" ]]; then
+    FRONTEND="$(/usr/bin/plutil -extract app raw "$PIN")"
+    REQUIREMENT="$(/usr/bin/plutil -extract requirement raw "$PIN")"
+    case "$FRONTEND" in
+      "/Applications/AI Meeting Notes.app"|"$HOME/Applications/AI Meeting Notes.app") ;;
+      *) echo "Unexpected app location. Check the unified installation." >&2; exit 1 ;;
+    esac
+    /usr/bin/codesign --verify --deep --strict -R="$REQUIREMENT" "$FRONTEND"
+    exec /usr/bin/open "$FRONTEND"
+  fi
+  for FRONTEND in "/Applications/AI Meeting Notes.app" "$HOME/Applications/AI Meeting Notes.app"; do
+    if [[ -f "$FRONTEND/Contents/Resources/MeetingRuntime/server/main.py" &&
+          -x "$FRONTEND/Contents/MacOS/MeetingNotesLauncher" &&
+          -x "$FRONTEND/Contents/Helpers/MeetingRecorder.app/Contents/MacOS/MeetingRecorder" ]]; then
+      /usr/bin/codesign --verify --deep --strict -R='identifier "com.johnhernandez.ai-meeting-notes.launcher"' "$FRONTEND"
+      exec /usr/bin/open "$FRONTEND"
+    fi
+  done
   if [[ -d "$INSTALLED_PLUGIN" ]]; then
     FRONTEND="/Applications/AI Meeting Notes.app"
     if [[ -x "$FRONTEND/Contents/MacOS/MeetingNotesLauncher" &&
@@ -61,9 +80,17 @@ if recorder_in_use; then
   exit 1
 fi
 "$TASK_PLUGIN_ROOT/scripts/build-recorder"
-if [[ "$MODE" == "--build-only" ]]; then exit 0; fi
+if [[ "$MODE" == "--build-only" ]]; then
+  if [[ -x "$TASK_PROJECT_ROOT/script/build_launcher.sh" ]]; then
+    "$TASK_PROJECT_ROOT/script/build_launcher.sh" --prepared
+  fi
+  exit 0
+fi
 if [[ "$MODE" == "--preview-indicator" ]]; then
   /usr/bin/open -n "$RECORDER_APP" --args --preview-indicator
+elif [[ -x "$TASK_PROJECT_ROOT/script/build_launcher.sh" ]]; then
+  "$TASK_PROJECT_ROOT/script/build_launcher.sh" --prepared
+  exec /usr/bin/open "$TASK_PROJECT_ROOT/.build/launcher/AI Meeting Notes.app"
 else
   /usr/bin/open -n "$RECORDER_APP"
 fi

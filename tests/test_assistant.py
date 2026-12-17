@@ -43,13 +43,19 @@ class AssistantTests(unittest.TestCase):
             assistant.update_task(self.store, row)
 
     def test_current_receipts_required(self):
+        self.store.configure_destination("page_Library")
         notes = read_json(self.folder / "notes.json")
         path = self.folder / "publication.json"
-        pub = dict(state="complete", page_url="https://chatgpt.com/space/page_example",
+        pub = dict(state="complete", page_id="page_example", page_url="https://chatgpt.com/space/page_example",
                    notes_revision=notes["revision"], transcript_revision="obsolete")
-        write_json(path, pub)
+        write_json(path, dict(pub, parent_id="page_Library"))
         self.assertFalse(assistant.snapshot(self.store)["meetings"][0]["verified"])
-        write_json(path, dict(pub, transcript_revision=notes["transcript_revision"]))
+        pub["transcript_revision"] = notes["transcript_revision"]
+        write_json(path, pub)
+        unbound = assistant.snapshot(self.store)["meetings"][0]
+        self.assertFalse(unbound["verified"])
+        self.assertEqual(unbound["state"], "Check Spaces")
+        write_json(path, dict(pub, parent_id="page_Library"))
         self.assertTrue(assistant.snapshot(self.store)["meetings"][0]["verified"])
 
     def test_isolates_damaged_entries(self):

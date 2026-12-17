@@ -14,7 +14,58 @@
 		AA0000000000000000000017 /* PhoneArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000027 /* PhoneArchive.swift */; };
 		AA0000000000000000000014 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000024 /* Assets.xcassets */; };
 		AA0000000000000000000015 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000025 /* PrivacyInfo.xcprivacy */; };
+		BA00000000000000000003E8 /* ExchangeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000001 /* ExchangeViews.swift */; };
+		BA00000000000000000003E9 /* MacExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000002 /* MacExchange.swift */; };
+		BA00000000000000000003EA /* MeetingShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000003 /* MeetingShortcuts.swift */; };
+		BA00000000000000000003EB /* PhoneCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000004 /* PhoneCapture.swift */; };
+		BA00000000000000000003EC /* PhoneLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000005 /* PhoneLibrary.swift */; };
+		BA00000000000000000003ED /* WatchImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000006 /* WatchImport.swift */; };
+		BA00000000000000000003EE /* WatchReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000007 /* WatchReceiver.swift */; };
+		BA00000000000000000003EF /* InPersonMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000065 /* InPersonMicrophone.swift */; };
+		BA00000000000000000003F0 /* RecordingActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000066 /* RecordingActivity.swift */; };
+		BA00000000000000000003F1 /* WatchTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000067 /* WatchTransfer.swift */; };
+		BA00000000000000000003F2 /* MeetingLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA000000000000000000012D /* MeetingLiveActivity.swift */; };
+		BA00000000000000000003F3 /* RecordingActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000066 /* RecordingActivity.swift */; };
+		BA00000000000000000003F4 /* RecordingActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BA00000000000000000007D1 /* RecordingActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); }; };
+		BA00000000000000000003F5 /* MeetingWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA00000000000000000000C9 /* MeetingWatchApp.swift */; };
+		BA00000000000000000003F6 /* WatchArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA00000000000000000000CA /* WatchArchive.swift */; };
+		BA00000000000000000003F7 /* WatchRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA00000000000000000000CB /* WatchRecorder.swift */; };
+		BA00000000000000000003F8 /* WatchTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000067 /* WatchTransfer.swift */; };
+		BA00000000000000000003F9 /* InPersonMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000065 /* InPersonMicrophone.swift */; };
+		BA00000000000000000003FA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000024 /* Assets.xcassets */; };
+		BA00000000000000000003FB /* MeetingWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = BA0000000000000000000835 /* MeetingWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BA00000000000000000007D7 /* RecordingActivity */ = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000061 /* Project object */; proxyType = 1; remoteGlobalIDString = BA00000000000000000007D0; remoteInfo = RecordingActivity; };
+		BA000000000000000000083B /* MeetingWatch */ = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000061 /* Project object */; proxyType = 1; remoteGlobalIDString = BA0000000000000000000834; remoteInfo = MeetingWatch; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		BA00000000000000000007D6 /* RecordingActivity */ = {isa = PBXTargetDependency; target = BA00000000000000000007D0 /* RecordingActivity */; targetProxy = BA00000000000000000007D7; };
+		BA000000000000000000083A /* MeetingWatch */ = {isa = PBXTargetDependency; target = BA0000000000000000000834 /* MeetingWatch */; targetProxy = BA000000000000000000083B; };
+/* End PBXTargetDependency section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		BA00000000000000000007D8 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (BA00000000000000000003F4 /* RecordingActivity.appex in Embed App Extensions */,);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA000000000000000000083C /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			files = (BA00000000000000000003FB /* MeetingWatch.app in Embed Watch Content */,);
+			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000021 /* MeetingNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingNotesApp.swift; sourceTree = "<group>"; };
@@ -26,10 +77,41 @@
 		AA0000000000000000000024 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA0000000000000000000025 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AA0000000000000000000026 /* MeetingNotes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MeetingNotes.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BA0000000000000000000001 /* ExchangeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExchangeViews.swift; sourceTree = "<group>"; };
+		BA0000000000000000000002 /* MacExchange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacExchange.swift; sourceTree = "<group>"; };
+		BA0000000000000000000003 /* MeetingShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingShortcuts.swift; sourceTree = "<group>"; };
+		BA0000000000000000000004 /* PhoneCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCapture.swift; sourceTree = "<group>"; };
+		BA0000000000000000000005 /* PhoneLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLibrary.swift; sourceTree = "<group>"; };
+		BA0000000000000000000006 /* WatchImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchImport.swift; sourceTree = "<group>"; };
+		BA0000000000000000000007 /* WatchReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchReceiver.swift; sourceTree = "<group>"; };
+		BA0000000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BA0000000000000000000065 /* InPersonMicrophone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InPersonMicrophone.swift; sourceTree = "<group>"; };
+		BA0000000000000000000066 /* RecordingActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingActivity.swift; sourceTree = "<group>"; };
+		BA0000000000000000000067 /* WatchTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTransfer.swift; sourceTree = "<group>"; };
+		BA00000000000000000000C9 /* MeetingWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingWatchApp.swift; sourceTree = "<group>"; };
+		BA00000000000000000000CA /* WatchArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchArchive.swift; sourceTree = "<group>"; };
+		BA00000000000000000000CB /* WatchRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecorder.swift; sourceTree = "<group>"; };
+		BA00000000000000000000CC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BA000000000000000000012D /* MeetingLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingLiveActivity.swift; sourceTree = "<group>"; };
+		BA000000000000000000012E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BA00000000000000000007D1 /* RecordingActivity.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = RecordingActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BA0000000000000000000835 /* MeetingWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MeetingWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		AA0000000000000000000031 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA00000000000000000007D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA0000000000000000000837 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
@@ -42,6 +124,9 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000042 /* MeetingNotes */,
+				BA00000000000000000001F5 /* Shared */,
+				BA00000000000000000001F6 /* Watch */,
+				BA00000000000000000001F7 /* LiveActivity */,
 				AA0000000000000000000043 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -55,6 +140,14 @@
 				AA0000000000000000000029 /* MeetingDetail.swift */,
 				AA0000000000000000000028 /* CaptureView.swift */,
 				AA0000000000000000000027 /* PhoneArchive.swift */,
+				BA0000000000000000000001 /* ExchangeViews.swift */,
+				BA0000000000000000000002 /* MacExchange.swift */,
+				BA0000000000000000000003 /* MeetingShortcuts.swift */,
+				BA0000000000000000000004 /* PhoneCapture.swift */,
+				BA0000000000000000000005 /* PhoneLibrary.swift */,
+				BA0000000000000000000006 /* WatchImport.swift */,
+				BA0000000000000000000007 /* WatchReceiver.swift */,
+				BA0000000000000000000008 /* Info.plist */,
 				AA0000000000000000000024 /* Assets.xcassets */,
 				AA0000000000000000000025 /* PrivacyInfo.xcprivacy */,
 			);
@@ -63,8 +156,38 @@
 		};
 		AA0000000000000000000043 /* Products */ = {
 			isa = PBXGroup;
-			children = (AA0000000000000000000026 /* MeetingNotes.app */,);
+			children = (AA0000000000000000000026 /* MeetingNotes.app */, BA00000000000000000007D1 /* RecordingActivity.appex */, BA0000000000000000000835 /* MeetingWatch.app */,);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		BA00000000000000000001F5 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				BA0000000000000000000065 /* InPersonMicrophone.swift */,
+				BA0000000000000000000066 /* RecordingActivity.swift */,
+				BA0000000000000000000067 /* WatchTransfer.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		BA00000000000000000001F6 /* Watch */ = {
+			isa = PBXGroup;
+			children = (
+				BA00000000000000000000C9 /* MeetingWatchApp.swift */,
+				BA00000000000000000000CA /* WatchArchive.swift */,
+				BA00000000000000000000CB /* WatchRecorder.swift */,
+				BA00000000000000000000CC /* Info.plist */,
+			);
+			path = Watch;
+			sourceTree = "<group>";
+		};
+		BA00000000000000000001F7 /* LiveActivity */ = {
+			isa = PBXGroup;
+			children = (
+				BA000000000000000000012D /* MeetingLiveActivity.swift */,
+				BA000000000000000000012E /* Info.plist */,
+			);
+			path = LiveActivity;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -77,12 +200,36 @@
 				AA0000000000000000000032 /* Sources */,
 				AA0000000000000000000031 /* Frameworks */,
 				AA0000000000000000000033 /* Resources */,
+				BA00000000000000000007D8 /* Embed App Extensions */,
+				BA000000000000000000083C /* Embed Watch Content */,
 			);
 			buildRules = ();
-			dependencies = ();
+			dependencies = (BA00000000000000000007D6 /* RecordingActivity */, BA000000000000000000083A /* MeetingWatch */,);
 			name = MeetingNotes;
 			productName = MeetingNotes;
 			productReference = AA0000000000000000000026 /* MeetingNotes.app */;
+			productType = "com.apple.product-type.application";
+		};
+		BA00000000000000000007D0 /* RecordingActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BA00000000000000000007D5;
+			buildPhases = (BA00000000000000000007D2 /* Sources */, BA00000000000000000007D3 /* Frameworks */, BA00000000000000000007D4 /* Resources */,);
+			buildRules = ();
+			dependencies = ();
+			name = RecordingActivity;
+			productName = RecordingActivity;
+			productReference = BA00000000000000000007D1 /* RecordingActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		BA0000000000000000000834 /* MeetingWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BA0000000000000000000839;
+			buildPhases = (BA0000000000000000000836 /* Sources */, BA0000000000000000000837 /* Frameworks */, BA0000000000000000000838 /* Resources */,);
+			buildRules = ();
+			dependencies = ();
+			name = MeetingWatch;
+			productName = MeetingWatch;
+			productReference = BA0000000000000000000835 /* MeetingWatch.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -104,7 +251,7 @@
 			productRefGroup = AA0000000000000000000043 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (AA0000000000000000000051 /* MeetingNotes */,);
+			targets = (AA0000000000000000000051 /* MeetingNotes */, BA00000000000000000007D0 /* RecordingActivity */, BA0000000000000000000834 /* MeetingWatch */,);
 		};
 /* End PBXProject section */
 
@@ -116,6 +263,18 @@
 				AA0000000000000000000014 /* Assets.xcassets in Resources */,
 				AA0000000000000000000015 /* PrivacyInfo.xcprivacy in Resources */,
 			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA00000000000000000007D4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA0000000000000000000838 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (BA00000000000000000003FA /* Assets.xcassets in Resources */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -131,6 +290,37 @@
 				AA0000000000000000000019 /* MeetingDetail.swift in Sources */,
 				AA0000000000000000000018 /* CaptureView.swift in Sources */,
 				AA0000000000000000000017 /* PhoneArchive.swift in Sources */,
+				BA00000000000000000003E8 /* ExchangeViews.swift in Sources */,
+				BA00000000000000000003E9 /* MacExchange.swift in Sources */,
+				BA00000000000000000003EA /* MeetingShortcuts.swift in Sources */,
+				BA00000000000000000003EB /* PhoneCapture.swift in Sources */,
+				BA00000000000000000003EC /* PhoneLibrary.swift in Sources */,
+				BA00000000000000000003ED /* WatchImport.swift in Sources */,
+				BA00000000000000000003EE /* WatchReceiver.swift in Sources */,
+				BA00000000000000000003EF /* InPersonMicrophone.swift in Sources */,
+				BA00000000000000000003F0 /* RecordingActivity.swift in Sources */,
+				BA00000000000000000003F1 /* WatchTransfer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA00000000000000000007D2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BA00000000000000000003F2 /* MeetingLiveActivity.swift in Sources */,
+				BA00000000000000000003F3 /* RecordingActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BA0000000000000000000836 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BA00000000000000000003F5 /* MeetingWatchApp.swift in Sources */,
+				BA00000000000000000003F6 /* WatchArchive.swift in Sources */,
+				BA00000000000000000003F7 /* WatchRecorder.swift in Sources */,
+				BA00000000000000000003F8 /* WatchTransfer.swift in Sources */,
+				BA00000000000000000003F9 /* InPersonMicrophone.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -145,6 +335,7 @@
 				ENABLE_TESTABILITY = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
+				MEETING_PHONE_ID = "com.johnhernandez.ai-meeting-notes.ios";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -157,6 +348,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
+				MEETING_PHONE_ID = "com.johnhernandez.ai-meeting-notes.ios";
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
@@ -166,17 +358,18 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "AI Meeting Notes";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record in-person meetings only when you tap Start recording. Audio is saved on your iPhone.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record in-person meetings after you tap Start. Recording continues when the screen locks until you stop or audio is interrupted.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.johnhernandez.ai-meeting-notes.ios";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MEETING_PHONE_ID)";
+				INFOPLIST_FILE = MeetingNotes/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -190,21 +383,110 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "AI Meeting Notes";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record in-person meetings only when you tap Start recording. Audio is saved on your iPhone.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record in-person meetings after you tap Start. Recording continues when the screen locks until you stop or audio is interrupted.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.johnhernandez.ai-meeting-notes.ios";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MEETING_PHONE_ID)";
+				INFOPLIST_FILE = MeetingNotes/Info.plist;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		BA00000000000000000007D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LiveActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "AI Meeting Notes";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks",);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MEETING_PHONE_ID).recording";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		BA00000000000000000007DA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LiveActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "AI Meeting Notes";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks",);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MEETING_PHONE_ID).recording";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		BA000000000000000000083D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Watch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "AI Meeting Notes";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record in-person meetings only after you tap Start on your watch.";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MEETING_PHONE_ID).watchkitapp";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		BA000000000000000000083E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Watch/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "AI Meeting Notes";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record in-person meetings only after you tap Start on your watch.";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MEETING_PHONE_ID).watchkitapp";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
 			};
 			name = Release;
 		};
@@ -220,6 +502,18 @@
 		AA0000000000000000000082 /* Build configuration list for MeetingNotes target */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (AA0000000000000000000073, AA0000000000000000000074,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BA00000000000000000007D5 /* Build configuration list for RecordingActivity */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (BA00000000000000000007D9 /* Debug */, BA00000000000000000007DA /* Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BA0000000000000000000839 /* Build configuration list for MeetingWatch */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (BA000000000000000000083D /* Debug */, BA000000000000000000083E /* Release */,);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};

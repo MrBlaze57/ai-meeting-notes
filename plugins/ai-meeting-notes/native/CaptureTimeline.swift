@@ -38,18 +38,16 @@ struct CaptureBookmark: Codable {
     let title: String
 }
 
-// All file writes happen on one serial audio queue. Timestamp gaps are padded
-// with silence so the two sources remain aligned after interruptions/silence.
+// A single independently playable CAF. SegmentedTrack rolls to another file
+// on gaps and format changes. Padding between files happens at assembly time.
 final class AudioTrack {
-    let name: String
     let url: URL
-    var file: AVAudioFile?
-    var firstTime: Double?
-    var receivedFrames: Int64 = 0
-    let baseline: Double
+    private(set) var file: AVAudioFile?
+    private(set) var firstTime: Double?
+    private(set) var receivedFrames: Int64 = 0
+    private let baseline: Double
 
     init(name: String, directory: URL, baseline: Double) {
-        self.name = name
         self.url = directory.appendingPathComponent(name + ".caf")
         self.baseline = baseline
     }
@@ -65,34 +63,16 @@ final class AudioTrack {
                                    commonFormat: buffer.format.commonFormat, interleaved: buffer.format.isInterleaved)
             firstTime = timestamp.isFinite ? timestamp : baseline
         }
-        guard let file = file, let firstTime = firstTime else { return }
+        guard let file else { return }
         guard file.processingFormat == buffer.format else {
             throw NSError(domain: "MeetingRecorder", code: 4, userInfo: [NSLocalizedDescriptionKey: "The audio device format changed. Saved audio is retained; restart capture with the new device."])
-        }
-        let expected = Int64(max(0, (timestamp - firstTime) * buffer.format.sampleRate))
-        var missing = expected - file.length
-        // Ignore sub-buffer clock jitter; preserve meaningful pauses/gaps.
-        if missing > Int64(buffer.format.sampleRate * 0.02) {
-            while missing > 0 {
-                let frames = AVAudioFrameCount(min(missing, 4096))
-                guard let silence = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: frames) else { break }
-                silence.frameLength = frames
-                for region in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) {
-                    if let data = region.mData { memset(data, 0, Int(region.mDataByteSize)) }
-                }
-                try file.write(from: silence)
-                missing -= Int64(frames)
-            }
         }
         try file.write(from: buffer)
         receivedFrames += Int64(buffer.frameLength)
     }
 
-    var receipt: [String: Any] {
-        ["file": url.lastPathComponent, "frames": receivedFrames,
-         "start_seconds": max(0, (firstTime ?? baseline) - baseline),
-         "duration_seconds": file.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0]
+    func close() {
+        file?.close()
+        file = nil
     }
-
-    func close() { file = nil }
 }

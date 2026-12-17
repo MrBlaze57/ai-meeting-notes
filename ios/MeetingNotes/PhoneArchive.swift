@@ -9,9 +9,18 @@ struct PhoneMeeting: Codable, Identifiable, Sendable, Hashable {
     var capture: Capture?
     var notes = ""
     var transcript = ""
+    var delivery: PhoneDelivery?
+    var watchDigest: String?
+    var bookmarks: [TimeInterval]?
 
-    init(title: String, date: Date = Date(), audioExtension: String? = nil) {
-        id = UUID()
+    // Keep edited phone documents separate from the copy returned by the Mac.
+    var returnedNotes: String { delivery?.content?.notes ?? "" }
+    var returnedTranscript: String { delivery?.content?.transcript ?? "" }
+    var displayNotes: String { notes.isEmpty ? returnedNotes : notes }
+    var displayTranscript: String { transcript.isEmpty ? returnedTranscript : transcript }
+
+    init(id: UUID = UUID(), title: String, date: Date = Date(), audioExtension: String? = nil) {
+        self.id = id
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if self.title.isEmpty { self.title = "In-person meeting" }
         self.date = date
@@ -26,7 +35,7 @@ struct PhoneMeeting: Codable, Identifiable, Sendable, Hashable {
 
     // Line numbers also distinguish repeated tasks in the same document.
     var actions: [Action] {
-        notes.components(separatedBy: "\n").enumerated().compactMap { index, line in
+        displayNotes.components(separatedBy: "\n").enumerated().compactMap { index, line in
             guard ["- [ ] ", "- [x] ", "- [X] "].contains(String(line.prefix(6))) else { return nil }
             let text = line.dropFirst(6).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
@@ -36,7 +45,7 @@ struct PhoneMeeting: Codable, Identifiable, Sendable, Hashable {
 
     mutating func toggle(_ action: Action) {
         guard actions.contains(where: { $0.id == action.id && $0.text == action.text }) else { return }
-        var lines = notes.components(separatedBy: "\n")
+        var lines = displayNotes.components(separatedBy: "\n")
         let prefix = lines[action.id].hasPrefix("- [ ] ") ? "- [x] " : "- [ ] "
         lines[action.id] = prefix + String(lines[action.id].dropFirst(6))
         notes = lines.joined(separator: "\n")
@@ -44,7 +53,7 @@ struct PhoneMeeting: Codable, Identifiable, Sendable, Hashable {
 
     func matches(_ query: String) -> Bool {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty || [title, notes, transcript].contains { $0.localizedCaseInsensitiveContains(key) }
+        return key.isEmpty || [title, notes, transcript, returnedNotes, returnedTranscript].contains { $0.localizedCaseInsensitiveContains(key) }
     }
 }
 
@@ -82,7 +91,7 @@ struct PhoneArchive: Sendable {
         self.directory = directory
     }
 
-    private func folder(_ id: UUID) -> URL {
+    func folder(_ id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
@@ -95,7 +104,12 @@ struct PhoneArchive: Sendable {
     func save(_ item: PhoneMeeting) throws {
         let url = folder(item.id)
         try files.createDirectory(at: url, withIntermediateDirectories: true)
-        try JSONEncoder().encode(item).write(to: url.appendingPathComponent("meeting.json"), options: .atomic)
+        var options: Data.WritingOptions = .atomic
+        #if os(iOS)
+        // Finalize a recording the user began while unlocked, even from the Lock Screen.
+        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        try JSONEncoder().encode(item).write(to: url.appendingPathComponent("meeting.json"), options: options)
     }
 
     func readAll() throws -> (meetings: [PhoneMeeting], failures: Int) {
@@ -111,6 +125,7 @@ struct PhoneArchive: Sendable {
                       item.audioExtension == nil || audio(item) != nil else { throw PhoneArchiveError.invalidEntry }
                 // A previous launch may have ended before AVAudioRecorder finalized its file.
                 if item.capture == .pending { item.capture = .interrupted }
+                if item.capture == .interrupted { item.delivery = nil }
                 result.append(item)
             } catch {
                 failures += 1
@@ -131,7 +146,7 @@ struct PhoneArchive: Sendable {
     }
 
     // Security scope and coordination are held until the copy or bounded read has finished.
-    func importing(_ kind: PhoneImport, source: URL, attachingTo existing: PhoneMeeting? = nil) throws -> PhoneMeeting {
+    func importing(_ kind: PhoneImport, source: URL, attachingTo existing: PhoneMeeting? = nil, persistText: Bool = true) throws -> PhoneMeeting {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let ext = source.pathExtension.lowercased()
@@ -172,7 +187,7 @@ struct PhoneArchive: Sendable {
                         guard item.transcript.isEmpty else { throw PhoneArchiveError.invalidEntry }
                         item.transcript = text
                     }
-                    try save(item)
+                    if persistText { try save(item) }
                 }
                 return item
             }

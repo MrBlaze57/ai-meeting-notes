@@ -7,6 +7,8 @@ struct LibraryWorkspace: Codable, Equatable {
     var folder = ""
     var tags: [String] = []
     var draft: String?
+    var followUp: String?
+    var followUpRevision: String?
     private var speakers: [String: String] = [:]
 
     static func tags(from input: String) -> [String] {
@@ -75,9 +77,25 @@ struct LibraryTranscript: Decodable {
     let revision: String?
     let segments: [Segment]
 
+    /// Group labels are estimates confirmed for this transcript only. Keep
+    /// direct corrections in LibraryWorkspace so they always take precedence.
+    func applyingSpeakerLabels(_ labels: LibrarySpeakerLabels?) -> Self {
+        guard let labels, revision == labels.revision else { return self }
+        let updated = segments.enumerated().map { index, segment in
+            guard let name = labels.labels[String(index)], !name.isEmpty else { return segment }
+            return Segment(start: segment.start, end: segment.end, text: segment.text, speaker: name)
+        }
+        return Self(revision: revision, segments: updated)
+    }
+
     func speaker(at index: Int, workspace: LibraryWorkspace) -> String? {
         workspace.speaker(revision: revision, index: index) ?? segments[index].speaker
     }
+}
+
+struct LibrarySpeakerLabels: Decodable {
+    let revision: String
+    let labels: [String: String]
 }
 
 /// Build once on selection. Playback ticks never rescan a long transcript.

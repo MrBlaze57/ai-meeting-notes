@@ -3,6 +3,10 @@ import UniformTypeIdentifiers
 
 @main
 struct MeetingNotesApp: App {
+    init() {
+        WatchReceiver.shared.activate()
+    }
+
     var body: some Scene {
         WindowGroup {
             MeetingsView()
@@ -12,70 +16,12 @@ struct MeetingNotesApp: App {
 }
 
 @MainActor
-@Observable
-final class PhoneLibrary {
-    let archive = PhoneArchive()
-    private(set) var meetings = [PhoneMeeting]()
-    private(set) var busy = false
-    private(set) var loaded = false
-    var error: String?
-
-    func load() async {
-        guard !loaded, !busy else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            let archive = archive
-            let result = try await Task.detached { try archive.readAll() }.value
-            meetings = result.meetings
-            loaded = true
-            if result.failures > 0 {
-                error = "Couldn’t load \(result.failures) saved meeting(s). Their files are still on this iPhone."
-            }
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func show(_ item: PhoneMeeting) {
-        if let index = meetings.firstIndex(where: { $0.id == item.id }) {
-            meetings[index] = item
-        } else {
-            meetings.insert(item, at: 0)
-        }
-        meetings.sort { $0.date > $1.date }
-    }
-
-    func save(_ item: PhoneMeeting) throws {
-        try archive.save(item)
-        show(item)
-    }
-
-    func remove(_ id: UUID) throws {
-        try archive.remove(id)
-        meetings.removeAll { $0.id == id }
-    }
-
-    func importFile(_ source: URL, kind: PhoneImport, into item: PhoneMeeting?) async -> UUID? {
-        guard !busy else { return nil }
-        busy = true
-        defer { busy = false }
-        do {
-            let archive = archive
-            let saved = try await Task.detached(priority: .userInitiated) {
-                try archive.importing(kind, source: source, attachingTo: item)
-            }.value
-            show(saved)
-            return saved.id
-        } catch {
-            self.error = error.localizedDescription
-            return nil
-        }
-    }
-}
-
-@MainActor
 private struct MeetingsView: View {
     @AppStorage("meeting-notes.meetings-url") private var meetingsLink = ""
-    @State private var library = PhoneLibrary()
+    @Environment(\.scenePhase) private var phase
+    @State private var library = PhoneLibrary.shared
+    @State private var capture = PhoneCapture.shared
+    @State private var showMac = false
     @State private var query = ""
     @State private var path = [UUID]()
     @State private var showTasks = false
@@ -84,7 +30,6 @@ private struct MeetingsView: View {
     @State private var pickedMeeting: PhoneMeeting?
     @State private var importKind = PhoneImport.transcript
     @State private var showPicker = false
-    @State private var selectedAfterCapture: UUID?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -107,11 +52,15 @@ private struct MeetingsView: View {
                     }
                 }
             }
+            .refreshable { await library.syncNow(includePublished: true) }
             .navigationTitle("Meetings")
             .searchable(text: $query, prompt: "Title, notes, or transcript")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Spaces link", systemImage: "link") { showLink = true }
+                    Menu("Connections", systemImage: "slider.horizontal.3") {
+                        Button("Mac transfer", systemImage: "laptopcomputer") { showMac = true }
+                        Button("Spaces link", systemImage: "link") { showLink = true }
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu("Import", systemImage: "square.and.arrow.down") {
@@ -138,18 +87,55 @@ private struct MeetingsView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
             }
         }
-        .task { await library.load() }
-        .sheet(isPresented: $showLink) { MeetingsLinkEditor(savedLink: $meetingsLink) }
-        .fullScreenCover(isPresented: $showCapture, onDismiss: {
-            if let id = selectedAfterCapture {
+        .safeAreaInset(edge: .top) {
+            if let item = capture.active, !showCapture {
+                HStack {
+                    Button("Recording", systemImage: "record.circle.fill") { showCapture = true }
+                    Spacer()
+                    Button("Stop and save", systemImage: "stop.fill") { capture.stop(item.id) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .tint(.red)
+                .padding()
+                .background(.bar)
+            }
+        }
+        .task {
+            await library.load()
+            await capture.clearOrphanedActivities()
+            library.synchronize()
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            if library.loaded { library.synchronize() }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                if capture.active == nil { await library.syncNow() }
+            }
+        }
+        .onChange(of: capture.requested, initial: true) { _, requested in
+            if requested {
+                capture.requested = false
+                showCapture = true
+            }
+        }
+        .onChange(of: capture.completed) { _, id in
+            if showCapture {
+                if id != nil { showCapture = false }
+            } else if let id {
                 path.append(id)
-                selectedAfterCapture = nil
+                capture.completed = nil
+            }
+        }
+        .sheet(isPresented: $showLink) { MeetingsLinkEditor(savedLink: $meetingsLink) }
+        .sheet(isPresented: $showMac) { MacSettings(library: library) }
+        .fullScreenCover(isPresented: $showCapture, onDismiss: {
+            if let id = capture.completed {
+                path.append(id)
+                capture.completed = nil
             }
         }) {
-            CaptureView(archive: library.archive) { item in
-                library.show(item)
-                selectedAfterCapture = item.id
-            }
+            CaptureView(capture: capture, destination: library.destination)
         }
         .fileImporter(isPresented: $showPicker, allowedContentTypes: pickerTypes) { result in
             do {
@@ -175,7 +161,7 @@ private struct MeetingsView: View {
     private var quickActions: some View {
         Section {
             Button {
-                showCapture = true
+                if capture.active != nil { showCapture = true } else { capture.requestPresentation() }
             } label: {
                 Label("Record in person", systemImage: "record.circle.fill")
                     .foregroundStyle(.red)
@@ -188,13 +174,37 @@ private struct MeetingsView: View {
                 Label("Action items", systemImage: "checklist")
                     .badge(library.meetings.reduce(0) { $0 + $1.actions.filter { !$0.complete }.count })
             }
+            Button {
+                showMac = true
+            } label: {
+                HStack {
+                    Label("Mac transfer", systemImage: "laptopcomputer")
+                    Spacer()
+                    if library.syncing != nil {
+                        ProgressView()
+                    } else if !library.issues.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    } else if library.destination == nil {
+                        Text("Set up").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let destination = library.destination {
+                NavigationLink {
+                    PublishedHistoryView(destination: destination)
+                } label: {
+                    Label("Published meetings", systemImage: "checkmark.icloud")
+                }
+            }
             if let url = MeetingContent.spacesPage(from: meetingsLink) {
                 Link(destination: url) { Label("Meetings in Spaces", systemImage: "arrow.up.right.square") }
             } else {
                 Button("Connect a Spaces link", systemImage: "link") { showLink = true }
             }
         } footer: {
-            Text("Files stay on your iPhone until you share them. Open Spaces to see published meetings.")
+            Text(library.destination == nil
+                 ? "Files stay on this iPhone until you share them or set up Mac transfer."
+                 : "Pull down to check Mac transfers. Open Spaces for published meetings and later edits.")
         }
     }
 
@@ -219,6 +229,10 @@ private struct MeetingRow: View {
                     .font(.subheadline).foregroundStyle(.secondary)
                 if item.capture == .interrupted {
                     Text("Recording interrupted").font(.caption).foregroundStyle(.orange)
+                } else if let delivery = item.delivery {
+                    Label(delivery.status, systemImage: delivery.isPublished ? "checkmark.icloud" : "arrow.triangle.2.circlepath")
+                        .font(.caption)
+                        .foregroundStyle(delivery.isPublished ? Color.green : .secondary)
                 }
             }
         } icon: {

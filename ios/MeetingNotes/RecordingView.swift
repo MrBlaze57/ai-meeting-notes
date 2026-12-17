@@ -8,6 +8,7 @@ struct RecordingView: View {
     @State private var playback = RecordingPlayback()
     let name: String
     let url: URL
+    var bookmarks: [TimeInterval] = []
 
     var body: some View {
         NavigationStack {
@@ -22,6 +23,23 @@ struct RecordingView: View {
                         .multilineTextAlignment(.center)
                     if playback.duration > 0 {
                         controls
+                        if !bookmarks.isEmpty {
+                            Divider()
+                            ForEach(Array(bookmarks.enumerated()), id: \.offset) { index, position in
+                                Button {
+                                    playback.seek(min(position, playback.duration))
+                                    if !playback.isPlaying { playback.play() }
+                                } label: {
+                                    HStack {
+                                        Label("Bookmark \(index + 1)", systemImage: "bookmark")
+                                        Spacer()
+                                        timeLabel(position, prefix: "Jump to")
+                                    }
+                                    .padding(.vertical, 6)
+                                }
+                                .disabled(position >= playback.duration)
+                            }
+                        }
                     }
                     if let problem = playback.problem {
                         Text(problem)

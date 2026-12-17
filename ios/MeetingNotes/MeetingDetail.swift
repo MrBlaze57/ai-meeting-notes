@@ -69,8 +69,9 @@ private struct TranscriptText: UIViewRepresentable {
 
 @MainActor
 struct MeetingDetail: View {
-    let item: PhoneMeeting
+    let original: PhoneMeeting
     let library: PhoneLibrary
+    private var item: PhoneMeeting { library.meetings.first { $0.id == original.id } ?? original }
     let chooseFile: (PhoneImport, PhoneMeeting?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var document = PhoneImport.notes
@@ -78,6 +79,15 @@ struct MeetingDetail: View {
     @State private var playing = false
     @State private var confirmingRemoval = false
     @State private var showPrompt = false
+    @State private var sending = false
+    @State private var showReturned = false
+    @State private var showMac = false
+
+    init(item: PhoneMeeting, library: PhoneLibrary, chooseFile: @escaping (PhoneImport, PhoneMeeting?) -> Void) {
+        original = item
+        self.library = library
+        self.chooseFile = chooseFile
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -98,9 +108,10 @@ struct MeetingDetail: View {
                         .buttonStyle(.bordered)
                     }
                     .sheet(isPresented: $playing) {
-                        RecordingView(name: item.title, url: url)
+                        RecordingView(name: item.title, url: url, bookmarks: item.bookmarks ?? [])
                     }
                 }
+                transferStatus
                 Picker("Meeting document", selection: $document) {
                     Text("Notes").tag(PhoneImport.notes)
                     Text("Transcript").tag(PhoneImport.transcript)
@@ -109,21 +120,30 @@ struct MeetingDetail: View {
             }
             .padding(.horizontal)
 
-            let text = document == .notes ? item.notes : item.transcript
+            let text = showReturned
+                ? (document == .notes ? item.returnedNotes : item.returnedTranscript)
+                : (document == .notes ? item.displayNotes : item.displayTranscript)
             if text.isEmpty {
                 ContentUnavailableView {
                     Label("No \(document.rawValue.lowercased()) here", systemImage: "doc.text")
                 } description: {
-                    Text(document == .notes ? "Write notes or import a Markdown file." :
+                    Text(showReturned ? "This document hasn’t been returned by the Mac." :
+                        document == .notes ? "Write notes or import a Markdown file." :
                         "Import a transcript from Files. You can share audio with your Mac for transcription.")
                 } actions: {
-                    if document == .notes { Button("Write notes") { editing = true } }
-                    Button("Import \(document.rawValue.lowercased())") { chooseFile(document, item) }
+                    if showReturned {
+                        Button("Show local copy") { showReturned = false }
+                    } else {
+                        if document == .notes { Button("Write notes") { editing = true } }
+                        Button("Import \(document.rawValue.lowercased())") { chooseFile(document, item) }
+                    }
                 }
             } else {
                 TranscriptText(text: text)
                 HStack {
-                    if document == .notes {
+                    if showReturned {
+                        Button("Local copy", systemImage: "iphone") { showReturned = false }
+                    } else if document == .notes {
                         Button("Edit", systemImage: "pencil") { editing = true }
                     } else {
                         Button("Ask in ChatGPT", systemImage: "bubble.left") { showPrompt = true }
@@ -135,20 +155,33 @@ struct MeetingDetail: View {
                 .padding(.bottom, 8)
             }
         }
-        .navigationTitle("On this iPhone")
+        .navigationTitle(showReturned ? "Copy from Mac" : "On this iPhone")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if item.notes.isEmpty && !item.transcript.isEmpty { document = .transcript }
+            if item.displayNotes.isEmpty && !item.displayTranscript.isEmpty { document = .transcript }
         }
         .toolbar {
             Menu("Options", systemImage: "ellipsis.circle") {
                 Button("Edit meeting", systemImage: "pencil") { editing = true }
+                if !item.returnedNotes.isEmpty || !item.returnedTranscript.isEmpty {
+                    Button(showReturned ? "Show local copy" : "Show copy from Mac", systemImage: "doc.on.doc") {
+                        showReturned.toggle()
+                    }
+                }
+                Button("Mac transfer settings", systemImage: "laptopcomputer") { showMac = true }
+                if item.delivery != nil && item.delivery?.sha256 == nil {
+                    Button("Cancel queued transfer", systemImage: "xmark.circle") {
+                        do { try library.cancelUnsent(item.id) } catch { library.error = error.localizedDescription }
+                    }.disabled(library.syncing == item.id)
+                }
                 Button("Delete local copy", systemImage: "trash", role: .destructive) {
                     confirmingRemoval = true
-                }
+                }.disabled(library.syncing == item.id)
             }
         }
         .sheet(isPresented: $editing) { MeetingEditor(draft: item, library: library) }
+        .sheet(isPresented: $sending) { SendToMac(item: item, library: library) }
+        .sheet(isPresented: $showMac) { MacSettings(library: library) }
         .sheet(isPresented: $showPrompt) { PromptSheet() }
         .confirmationDialog("Delete this meeting and its audio from this iPhone?", isPresented: $confirmingRemoval,
                             titleVisibility: .visible) {
@@ -159,7 +192,32 @@ struct MeetingDetail: View {
                 } catch { library.error = error.localizedDescription }
             }
         } message: {
-            Text("This may be the only copy. Original imports and published Spaces pages will remain unchanged.")
+            Text("This may be the only copy. Original imports, transferred files and published Spaces pages will remain unchanged.")
+        }
+    }
+
+    @ViewBuilder
+    private var transferStatus: some View {
+        if let page = item.delivery?.response?.page {
+            Link(destination: page) { Label("Open in Spaces", systemImage: "arrow.up.right.square") }
+                .font(.subheadline)
+        } else if let delivery = item.delivery, delivery.destination == library.destination?.id {
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    library.synchronize()
+                } label: {
+                    Label(delivery.status, systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(library.syncing != nil)
+                if let message = library.issues[item.id] ?? delivery.response?.message {
+                    Text(verbatim: message).font(.caption).lineLimit(3).foregroundStyle(.secondary)
+                }
+            }.font(.subheadline)
+        } else if item.capture != .interrupted, library.archive.hasAudio(item) {
+            Button(library.destination == nil ? "Set up Mac transfer" : "Send to Mac", systemImage: "laptopcomputer") {
+                if library.destination == nil { showMac = true } else { sending = true }
+            }
+            .font(.subheadline)
         }
     }
 }
@@ -170,6 +228,13 @@ private struct MeetingEditor: View {
     @State var draft: PhoneMeeting
     let library: PhoneLibrary
     @State private var problem: String?
+
+    init(draft: PhoneMeeting, library: PhoneLibrary) {
+        var editable = draft
+        editable.notes = draft.displayNotes
+        _draft = State(initialValue: editable)
+        self.library = library
+    }
 
     var body: some View {
         NavigationStack {
@@ -199,7 +264,7 @@ private struct MeetingEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         do {
-                            try library.save(draft)
+                            try library.saveEdits(draft)
                             dismiss()
                         } catch { problem = error.localizedDescription }
                     }
@@ -231,7 +296,7 @@ struct TasksView: View {
                         Button {
                             var updated = item
                             updated.toggle(action)
-                            do { try library.save(updated) } catch { library.error = error.localizedDescription }
+                            do { try library.saveEdits(updated) } catch { library.error = error.localizedDescription }
                         } label: {
                             Label {
                                 Text(verbatim: action.text).strikethrough(action.complete)
@@ -277,7 +342,7 @@ private struct PromptSheet: View {
                     }
                     Link("Open ChatGPT", destination: MeetingContent.chatGPT)
                 } footer: {
-                    Text("Paste the prompt and attach your transcript in ChatGPT. The app copies only your prompt. No meeting data is uploaded automatically.")
+                    Text("Paste the prompt and attach your transcript in ChatGPT. This action copies only your prompt. Attach the meeting yourself.")
                 }
             }
             .navigationTitle("Ask in ChatGPT")

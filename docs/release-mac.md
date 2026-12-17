@@ -1,5 +1,7 @@
 # Mac release checklist
 
+For the unified application and in-app updates, follow [Updating the unified Mac app](update-unified.md). The procedure below covers only the standalone recorder bundled with plugin source.
+
 The release helper packages a clean, committed plugin and an already signed recorder. It leaves normal source-only ZIP builds alone. It does not install a release or upload it to GitHub. Build in a separate clean checkout on a release Mac, away from any installed recorder. Never copy a personal plugin cache, meeting data or signing key into a release.
 
 ## Prepare the candidate
@@ -30,8 +32,8 @@ Both options are required. This uploads only a staged app ZIP to Apple. On accep
 
 The signature and ticket cover the native app. The Python server, scripts and other plugin files are outside that trust boundary. The adjacent checksum detects corruption but cannot authenticate a release by itself. Sign the full release manifest with an independently pinned distribution key before adding unattended delivery. The plugin still needs its documented Python, transcription and Codex dependencies.
 
-## Delivery and future updates
+## Delivering the standalone plugin
 
 - Test clean installs, existing installs, permission continuity, offline recovery, rollback and an explicitly authorized recording on a separate Mac before publication. Never start capture in a build or automated test.
-- Keep updates manual until the client can authenticate the complete archive. A future updater should verify a signed manifest, pinned team and app identifiers, architecture, supported OS, increasing version, archive digest, and the extracted bundle's signature and ticket before installation.
+- Keep this archive on the manual release path. The unified app accepts only its own sealed, signed and notarized application package.
 - Defer updates while capture, transcription or publication is active. Stage on the destination volume, preserve cache and receipts, then atomically swap after the user approves. Verify the restarted detector and library and roll back if launch fails. A release check alone should never modify an installed app.

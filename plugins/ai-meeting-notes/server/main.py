@@ -7,6 +7,7 @@ import json
 import os
 import sys
 
+sys.dont_write_bytecode = True  # Keep a signed app's Resources immutable.
 from core import MeetingError, Store
 
 
@@ -35,7 +36,7 @@ def tool(name, description, schema, read_only=False):
 TOOLS = [
     tool("meeting_status", "Inspect setup, active recording, processing, and Spaces destination/publication receipts.", obj({"meeting_id": MID}), True),
     tool("configure_meetings_page", "Save this user's Meetings destination in their private cache. First find/create and verify their Meetings parent with Pages; pass that returned ID. Never copy another user's destination. Does not publish or record.", obj({"meetings_page_id": STRING}, ("meetings_page_id",))),
-    tool("start_recording", "Start visible Mac audio capture ONLY when the user explicitly asks to record. online records microphone plus audio from all Mac apps; in_person records microphone only. Check status for permissions/startup.", obj({"title": STRING, "mode": {"enum": ["online", "in_person"]}, "participants": {"type": "array", "items": STRING}, "max_duration_minutes": {"type": "integer", "minimum": 1, "maximum": 480}})),
+    tool("start_recording", "Start visible Mac audio capture ONLY when the user explicitly asks to record. online records microphone plus audio from all Mac apps; in_person records microphone only. Check status for permissions/startup. review=true requires local draft approval before publication. Never disable a review preference.", obj({"title": STRING, "mode": {"enum": ["online", "in_person"]}, "participants": {"type": "array", "items": STRING}, "max_duration_minutes": {"type": "integer", "minimum": 1, "maximum": 480}, "template": {"enum": ["general", "client", "operations", "one_on_one", "brainstorm", "custom"]}, "review": {"enum": [True]}})),
     tool("stop_recording", "Request immediate stop. After audio closes, a detached workflow automatically transcribes, writes notes, and publishes to Spaces. Monitor workflow; do not publish in parallel.", obj({"meeting_id": MID}, ("meeting_id",))),
     tool("finish_meeting", "Start/resume transcription, notes, and Spaces publication. retry=true also recovers a finalized capture error when the required audio tracks were saved. Reuses saved receipts and never starts capture.", obj({"meeting_id": MID, "retry": {"type": "boolean"}}, ("meeting_id",))),
     tool("import_meeting", "Copy an audio/video file or UTF-8 text/Markdown transcript into processing cache. Does not publish to Spaces. Supply actual meeting_date for older recordings.", obj({"path": STRING, "title": STRING, "participants": {"type": "array", "items": STRING}, "meeting_date": STRING}, ("path",))),
@@ -62,9 +63,15 @@ def dispatch(store, name, args):
     if not isinstance(args, dict) or set(args) - set(schema["properties"]) or set(schema["required"]) - set(args):
         raise MeetingError("Invalid or missing tool arguments.")
     scope = os.environ.get("MEETING_NOTES_AUTOMATION_ID")
+    if name == "start_recording" and "review" in args and args["review"] is not True:
+        raise MeetingError("Change automatic publication preferences in the recorder.")
+    if os.environ.get("MEETING_NOTES_DRAFT_ONLY") and name not in {"meeting_status", "read_transcript", "save_notes"}:
+        raise MeetingError("Draft mode has no publication access.")
     if scope and (args.get("meeting_id") != scope or name not in {
             "meeting_status", "read_transcript", "save_notes", "prepare_publication", "record_publication"}):
         raise MeetingError("The background workflow can operate only on its assigned meeting.")
+    if scope:
+        store.check_destination({})
     return calls[name](**args)
 
 
@@ -132,6 +139,10 @@ def main():
     parser.add_argument("--retryable-meetings", action="store_true")
     parser.add_argument("--detected-start", help="Explicit user click on the native detector's Start button.")
     parser.add_argument("--manual-start", help="Explicit user click on the native Record button.")
+    parser.add_argument("--template")
+    publishing = parser.add_mutually_exclusive_group()
+    publishing.add_argument("--review", action="store_true", default=None)
+    publishing.add_argument("--auto-publish", action="store_false", dest="review", default=None)
     parser.add_argument("--mode", choices=["online", "in_person"], default="online")
     parser.add_argument("--start-watcher", action="store_true")
     args = parser.parse_args()
@@ -141,9 +152,9 @@ def main():
     elif args.retryable_meetings:
         print(json.dumps(store.retryable_meetings()))
     elif args.detected_start:
-        print(json.dumps(store.start(title=args.detected_start, mode="online")))
+        print(json.dumps(store.start(title=args.detected_start, mode="online", template=args.template, review=args.review)))
     elif args.manual_start is not None:
-        print(json.dumps(store.start(title=args.manual_start, mode=args.mode)))
+        print(json.dumps(store.start(title=args.manual_start, mode=args.mode, template=args.template, review=args.review)))
     elif args.worker:
         if args.worker == "finish":
             from workflow import finish

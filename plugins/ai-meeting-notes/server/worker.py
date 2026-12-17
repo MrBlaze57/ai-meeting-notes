@@ -32,7 +32,14 @@ def normalize(store, folder):
     if source:
         if Path(source["file"]).suffix in {".md", ".txt"}:
             return None
-        args = ["-i", str(folder / source["file"]), "-vn", "-ac", "1", "-ar", "16000"]
+        # A phone inbox is user-selected but its contents are untrusted. Never let a
+        # playlist disguised as audio pull in an external URL or another local file.
+        policy = []
+        if source.get("phone"):
+            demux = {".m4a": "mov", ".wav": "wav", ".caf": "caf", ".mp3": "mp3",
+                     ".aac": "aac", ".flac": "flac", ".aiff": "aiff"}[Path(source["file"]).suffix]
+            policy = ["-protocol_whitelist", "file", "-f", demux]
+        args = policy + ["-i", str(folder / source["file"]), "-vn", "-ac", "1", "-ar", "16000"]
     else:
         rec = store.recorder(folder)
         tracks = [(name, value) for name, value in rec.get("tracks", {}).items() if value.get("frames", 0) > 0 and (folder / value["file"]).is_file()]
@@ -62,6 +69,7 @@ def normalize(store, folder):
 
 
 def transcribe(store, folder, model, language):
+    from preferences import get
     started = time.monotonic()
     audio = normalize(store, folder)
     normalized_seconds = time.monotonic() - started
@@ -70,6 +78,7 @@ def transcribe(store, folder, model, language):
             raise MeetingError("Imported transcript is missing.")
         return {"engine": "imported text"}
     options = transcription_options(model)
+    vocabulary = get(store)["vocabulary"]
     if not options:
         raise MeetingError("No local transcription engine is available. Install openai-whisper or set up MLX Whisper.")
     attempts = []
@@ -91,6 +100,8 @@ def transcribe(store, folder, model, language):
                     cmd += ["--condition-on-previous-text", "False"]
                 else:
                     cmd += ["--fp16", "False", "--threads", str(min(8, os.cpu_count() or 4))]
+                if vocabulary:
+                    cmd += [("--initial-prompt=" if mlx else "--initial_prompt=") + ", ".join(vocabulary)]
                 if language:
                     cmd += ["--language", language]
                 run(cmd, keep_awake=True)

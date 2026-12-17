@@ -5,7 +5,12 @@ import ScreenCaptureKit
 // No NSApplication, permission checks or devices. Only synthetic PCM is used.
 @main
 struct CaptureControlsFixture {
-    static func main() throws {
+    static func main() async throws {
+        if CommandLine.arguments.count == 3 {
+            try await CaptureSegmentFixtures.run(CommandLine.arguments[1],
+                directory: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+            return
+        }
         // Only a ScreenCaptureKit access denial should suggest changing privacy settings.
         let denied = SCStreamError.Code.userDeclined.rawValue
         precondition(CapturePreflight.macAudioDenied(NSError(domain: SCStreamError.errorDomain, code: denied)))
@@ -55,12 +60,22 @@ struct CaptureControlsFixture {
 
         let mic = MicrophoneMeter()
         let system = MicrophoneMeter()
+        precondition(mic.testResult == .noSignal)
+        precondition(!mic.missing(since: 0, at: 4.99))
+        precondition(mic.missing(since: 0, at: 5))
         mic.update(samples, at: 21)
+        precondition(mic.testResult == .audible)
+        precondition(!mic.missing(since: 0, at: 22))
         precondition(!mic.quiet(since: 0, at: 22))
         precondition(system.quiet(since: 0, at: 22))
         fill(0)
         mic.update(samples, at: 39)
         precondition(mic.quiet(since: 0, at: 41))
+        precondition(mic.missing(since: 0, at: 44))
+        mic.reset()
+        mic.update(samples, at: 45)
+        precondition(mic.testResult == .quiet)
+        precondition(!mic.missing(since: 42, at: 48))
         mic.reset()
         precondition(!mic.quiet(since: 42, at: 43))
 

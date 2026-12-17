@@ -1,6 +1,6 @@
 # AI Meeting Notes
 
-Open source meeting notes for ChatGPT and Codex, with a Mac recorder and an iPhone companion in development.
+Open source meeting notes for ChatGPT and Codex, with a Mac recorder and native iPhone and Apple Watch companions in development.
 
 | Edition | What it does | Platforms |
 | --- | --- | --- |
@@ -13,11 +13,13 @@ The original Mac edition 0.3.0 was also uploaded as a directory draft. It shows 
 
 ## Meeting assistant preview
 
-This checkout includes features under development for the Mac app and a [separate native iPhone project](ios/README.md). The iPhone project includes foreground microphone recording, imports, playback and local notes. The ChatGPT transcript edition remains separate.
+The Mac app brings the recording controls, library and background helper together in one application. Open [Settings](docs/recorder-settings.md) for the audio check, note templates, vocabulary, review preferences, storage and iPhone connection. By default, Stop sends the saved meeting through transcription, notes and Spaces publication. Choose **Review notes before publishing** to hold a draft in Sync Center.
 
-In the updated Mac app, open **Meetings** and press **⌘K** for [Meeting tools](docs/meeting-tools.md). Use Home, Action Items, Ask AI, Upcoming and Sync Center to review saved work and follow up. The Mac library supports full-text search, transcript seeking and highlighting, bookmarks, folders, favorites, tags, a compact layout and personal drafts.
+Customize **Home** with meeting and action widgets. Press **⌘K** in [Meetings](docs/meeting-tools.md) to return there. Review upcoming meetings, trace decisions across a series, jump from a chapter or citation to the audio, and draft a follow-up email. **Ask AI** can search local transcripts or the configured Spaces library. Export notes, a transcript or a private draft to PDF, Word or Markdown.
 
-Read [Recording on Mac](docs/capture.md) for microphone selection, permissions, pause, live captions and call-end prompts. See [Mac release checklist](docs/release-mac.md) for signed packaging and update checks.
+The [native iPhone and Watch project](ios/README.md) includes microphone recording, a phone Live Activity, Shortcuts, watch transfers and a persistent offline queue. A private folder can connect the phone to the Mac for transcription, publication and verified history links. Device builds and distribution require Xcode and signing. The ChatGPT transcript plugin remains separate.
+
+See [Recording on Mac](docs/capture.md) for permission checks, microphone selection, pause, captions and crash recovery. See [Signed app updates](docs/update-unified.md) for release and rollback requirements.
 
 ## Transcript notes
 
@@ -51,11 +53,11 @@ codex plugin marketplace add .
 codex plugin add ai-meeting-notes@ai-meeting-notes-local
 ```
 
-Build before adding the local marketplace so the installed copy includes the recorder built for your Mac. Release ZIPs contain source, not signed/notarized binaries. If installing the desktop plugin directly from the GitHub marketplace, build its installed copy using `scripts/build-installed.py` after installation. Start a fresh Codex chat to load the skill and tools.
+Build before adding the local marketplace so the installed copy includes the recorder built for your Mac. The unified app is built at `.build/launcher/AI Meeting Notes.app`. Run `python3 -B scripts/verify-unified.py` to check the bundle and `python3 -B scripts/install-unified.py` for a read-only installation preflight. Follow the [installation guide](docs/recorder-settings.md) before replacing an existing app. Start a fresh Codex chat to load the updated tools. For the separate GitHub marketplace source package, `scripts/build-installed.py` builds the standalone helper.
 
 ### Optional Apple Silicon acceleration
 
-Run these commands inside the plugin directory that processes your recordings: `plugins/ai-meeting-notes` for development, or the installed desktop plugin's directory after marketplace installation. Use Python 3.11 or newer. The environment and model are local build dependencies and are not included in Git or release ZIPs.
+For the unified Mac app, run these commands in `~/.codex/plugins/cache/ai-meeting-notes-local/ai-meeting-notes/<version>`, replacing `<version>` with the installed plugin version. For the standalone development helper use `plugins/ai-meeting-notes`. Use Python 3.11 or newer. Keep the environment and model outside the sealed app and release archives.
 
 ```sh
 python3 -m venv .build/mlx-venv
@@ -95,7 +97,7 @@ The optional detector requires macOS Accessibility. Enable **MeetingRecorder** i
 
 Background detection checks existing authorization without opening setup windows or requesting permission. Its menu bar settings provide an explicit **Enable Accessibility** action. macOS stores the grant; the plugin cannot grant itself permission. Grant access to the installed recorder copy that Codex actually launches.
 
-For daily use, open the recorder with the project's **Run** action. It uses the installed recorder when the desktop plugin is installed, so the launcher and Codex use the same app. Use `--build-only` to compile the workspace copy. If an enabled **MeetingRecorder** permission still fails, check the entry with **Show in Finder**. For the default marketplace install, use the app under `~/.codex/plugins/cache/ai-meeting-notes-local/ai-meeting-notes/<version>/bin/`. After granting access to that copy, quit and reopen the recorder.
+For daily use, open **AI Meeting Notes** in Applications. The project's **Run** action prefers the installed unified app. `--build-only` compiles the workspace copy without launching it. If an enabled **MeetingRecorder** permission still fails, check **Show App in Finder**. In a unified installation the recorder is under `AI Meeting Notes.app/Contents/Helpers/`. Standalone marketplace installations use the recorder under the plugin's `bin/` directory. Quit and reopen the recorder after granting access to the correct copy.
 
 Builds reuse the existing verified bundle when sources, compiler, target, and signing identity are unchanged. This preserves the app's identity during ordinary rebuild commands and restarts. Code changes in an ad hoc build can still require authorization again. For permission continuity across updates, sign with your Apple Development or Developer ID certificate:
 
@@ -109,7 +111,7 @@ The selected signer is remembered locally for later builds. Signing failures pre
 
 Open **Meetings…** from the recorder window or menu bar to search the meetings saved on this Mac, play their audio, and read their timestamped transcripts. Use **Open in Spaces** for the published meeting or **Meetings in Spaces** to browse the full library.
 
-The Mac companion saves dated child Pages beneath **Meetings**, with editable notes, the full transcript, a transcript attachment, and recording attachments. Source timestamps/segment references support substantive items. Whisper provides timestamps. The Mac viewer can label isolated microphone or Mac audio and accepts manual speaker names. It cannot automatically distinguish different people on the same track. Recording files are split into upload-safe MP3 parts when necessary; current Pages tools do not provide an inline audio player.
+The Mac companion saves dated child Pages beneath **Meetings** with editable notes, the full transcript, a transcript attachment and recording attachments. Source timestamps and segment references support substantive items. Optional local voice grouping suggests which passages may share a speaker. Review the samples before assigning names or saving a profile. Overlap and similar voices can lead to mistakes. Large recordings are split into MP3 parts. Use the local player for timestamped playback.
 
 Spaces is the final library. Local audio and processing checkpoints remain as recovery cache. After Stop, the signed-in Codex CLI generates notes and publishes through Pages. This shares the transcript with your OpenAI host and saves the meeting in your account. No separate OpenAI API key or publisher-operated server is used. If login expires, sign in with `codex login` and click Retry.
 
@@ -118,6 +120,9 @@ Spaces is the final library. Local audio and processing checkpoints remain as re
 ```sh
 python3 -m unittest discover -s tests -v
 ./script/build_and_run.sh --build-only
+./script/build_launcher.sh --test-navigation
+python3 -B scripts/verify-unified.py
+./ios/validate.sh
 python3 scripts/package-plugin.py
 ```
 

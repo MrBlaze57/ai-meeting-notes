@@ -3,6 +3,32 @@ import AppKit
 // Run via script/build_launcher.sh --test-navigation with a temporary library.
 @MainActor
 enum NavigationFixture {
+    static func settings(_ model: CompanionSettings, window: NSWindow, setup: NSWindow) {
+        precondition(window.isVisible && setup.isVisible)
+        let fixture = ProcessInfo.processInfo.environment["MEETING_FIXTURE_RENDER"]
+        func check(_ window: NSWindow, name: String) {
+            let view = window.contentView!
+            view.layoutSubtreeIfNeeded()
+            view.displayIfNeeded()
+            precondition(view.bounds.width >= 460 && view.bounds.height >= 450)
+            if let folder = fixture, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let destination = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: destination)
+            }
+        }
+        check(setup, name: "recorder")
+        for panel in CompanionSettings.Panel.allCases {
+            model.panel = panel
+            RunLoop.current.run(until: Date().addingTimeInterval(0.28))
+            check(window, name: panel.rawValue)
+            print("Passed Settings panel \(panel.rawValue)")
+        }
+        precondition(model.service.cache.path == CommandLine.arguments[1])
+        precondition(model.service.plugin.path == CommandLine.arguments[2])
+        precondition(!FileManager.default.fileExists(atPath: model.service.cache.appendingPathComponent("recorder.json").path))
+    }
+
     static func run(setup: NSWindow, title: NSTextField, mode: NSPopUpButton, back: NSMenuItem) {
         let open = setup.contentView!.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Meetings…" }!
         title.stringValue = "Navigation fixture"

@@ -58,6 +58,27 @@ final class MicrophoneMeter {
         return now - max(start, audibleAt ?? start) >= 20
     }
 
+    // Silent buffers mean the device is still delivering audio. A dead tap
+    // is a different failure and needs a picker, not a "speak louder" hint.
+    func missing(since start: TimeInterval, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return now - max(start, sampledAt ?? start) >= 5
+    }
+
+    enum TestResult: String {
+        case noSignal = "No audio data"
+        case quiet = "Connected, quiet"
+        case audible = "Sound detected"
+    }
+
+    var testResult: TestResult {
+        lock.lock()
+        defer { lock.unlock() }
+        if audibleAt != nil { return .audible }
+        return sampledAt != nil ? .quiet : .noSignal
+    }
+
     func reset() {
         lock.lock()
         measured = 0
@@ -224,7 +245,7 @@ final class RecordingIndicator: NSPanel {
         status.toolTip = warning
         status.setAccessibilityHelp(warning)
         if status.stringValue != "Paused" {
-            status.stringValue = warning == nil ? "Recording" : "Rec ⚠︎"
+            status.stringValue = warning == nil ? "Recording" : (warning == "Mic lost" ? "Mic lost" : "Rec ⚠︎")
         }
     }
 

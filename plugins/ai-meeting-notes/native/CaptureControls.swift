@@ -27,13 +27,21 @@ extension Recorder {
         }
         pauseButton = button("Pause", x: 212, y: 24, width: 106, action: #selector(togglePause))
         bookmarkButton = button("Bookmark", x: 322, y: 24, width: 120, action: #selector(addBookmark))
-        detailLabel.frame = NSRect(x: 28, y: 195, width: 414, height: 50)
-        captionLabel.frame = NSRect(x: 28, y: 125, width: 414, height: 68)
+        detailLabel.frame = NSRect(x: 28, y: 246, width: 414, height: 53)
+        captionLabel.frame = NSRect(x: 28, y: 176, width: 414, height: 68)
         captionLabel.font = .systemFont(ofSize: 13)
         captionLabel.lineBreakMode = .byWordWrapping
         captionLabel.maximumNumberOfLines = 4
-        captionLabel.stringValue = "Stop to save notes, transcript and audio to Meetings. Pausing discards incoming audio while the inputs stay connected."
+        captionLabel.stringValue = afterStopDescription + " Pausing discards incoming audio while the inputs stay connected."
         view.addSubview(captionLabel)
+        let picker = NSPopUpButton(frame: NSRect(x: 28, y: 132, width: 282, height: 30), pullsDown: false)
+        picker.setAccessibilityLabel("Replacement microphone")
+        picker.isEnabled = false
+        view.addSubview(picker)
+        replacementPicker = picker
+        NotificationCenter.default.addObserver(self, selector: #selector(willChooseReplacement(_:)),
+                                               name: NSPopUpButton.willPopUpNotification, object: picker)
+        switchInputButton = button("Use input", x: 316, y: 130, width: 126, action: #selector(switchMicrophone))
         let label = mode == "online" ? "Mac audio" : "microphone"
         captionsButton = button("Live captions · " + label, x: 28, y: 89, width: 220, action: #selector(toggleCaptions))
         captionsButton?.toolTip = "On-device preview only. Your saved transcript is prepared after Stop."
@@ -43,7 +51,62 @@ extension Recorder {
         }
     }
 
-    @objc func togglePause() {
+    var afterStopDescription: String {
+        reviewRequired ? "Stop to prepare notes for review in Sync Center." : "Stop to save notes, transcript and audio to Meetings."
+    }
+
+    @objc private func willChooseReplacement(_ event: Notification) { refreshReplacementPicker() }
+
+    func refreshReplacementPicker() {
+        guard let picker = replacementPicker else { return }
+        let selected = picker.numberOfItems == 0
+            ? CapturePreflight.selectedUID : picker.selectedItem?.representedObject as? String
+        CapturePreflight.populate(picker, selected: selected, showDisconnected: false)
+    }
+
+    @MainActor func inputLost(_ reason: String) {
+        guard !finishing, !microphoneLost else { return }
+        microphoneLost = true
+        inputs?.stopMicrophone()
+        inputInterruptions.append(elapsed)
+        microphoneMeter.reset()
+        storage.checkpoint(microphoneOnly: true) { [weak self] message in self?.fail(message) }
+        refreshReplacementPicker()
+        titleLabel.stringValue = "Choose a microphone"
+        detailLabel.stringValue = reason + (mode == "online" && !paused
+            ? " Mac audio continues. Choose an input below and click Use input."
+            : " Choose an input below and click Use input, or stop to save.")
+        detailLabel.toolTip = detailLabel.stringValue
+        recordingIndicator?.setWarning("Mic lost")
+        showProcessing()
+    }
+
+    @MainActor @objc func switchMicrophone() {
+        guard state == "recording", !finishing, let inputs, let picker = replacementPicker else { return }
+        let selected = picker.selectedItem?.representedObject as? String
+        do {
+            try inputs.useMicrophone(selected)
+            microphoneMeter.reset()
+            meterStart = ProcessInfo.processInfo.systemUptime
+            CapturePreflight.select(selected)
+            microphoneLost = false
+            checkingReplacement = true
+            titleLabel.stringValue = paused ? "Meeting paused" : "Recording your meeting"
+            detailLabel.stringValue = paused ? "The new input will be checked when you resume." : "Waiting for the new microphone…"
+            detailLabel.toolTip = nil
+            recordingIndicator?.setWarning(nil)
+            tick()
+        } catch {
+            if !microphoneLost && !inputs.microphoneRunning { inputLost(error.localizedDescription) }
+            else {
+                detailLabel.stringValue = error.localizedDescription + " Choose another microphone."
+                detailLabel.toolTip = detailLabel.stringValue
+                refreshReplacementPicker()
+            }
+        }
+    }
+
+    @MainActor @objc func togglePause() {
         guard state == "recording", !finishing else { return }
         audioQueue.sync { timeline.toggle(at: hostSeconds) }
         paused = timeline.paused
@@ -56,12 +119,16 @@ extension Recorder {
         meterStart = ProcessInfo.processInfo.systemUptime
         captionLabel.toolTip = nil
         if paused {
+            storage.checkpoint(microphoneOnly: false) { [weak self] message in self?.fail(message) }
             captions.stop()
             captionLabel.stringValue = "Paused. Incoming audio is discarded. The microphone and Mac audio inputs stay connected."
         } else if captionsEnabled {
             captions.start()
         } else {
-            captionLabel.stringValue = "Stop to save notes, transcript and audio to Meetings."
+            captionLabel.stringValue = afterStopDescription
+        }
+        if !microphoneLost && !callMayHaveEnded {
+            titleLabel.stringValue = paused ? "Meeting paused" : "Recording your meeting"
         }
         tick()
     }

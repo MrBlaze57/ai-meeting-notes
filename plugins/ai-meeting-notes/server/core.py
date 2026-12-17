@@ -36,6 +36,33 @@ class MeetingError(Exception):
     pass
 
 
+def confirmed_page(receipt, parent):
+    """One destination check across Sync Center, device transfers and local retention.
+
+    Callers also check their required notes and transcript revisions.
+    """
+    page = receipt.get("page_id")
+    return bool(parent and receipt.get("parent_id") == parent and page != parent
+                and isinstance(page, str) and re.fullmatch(r"page_[A-Za-z0-9_-]+", page)
+                and receipt.get("page_url") == "https://chatgpt.com/space/" + page
+                and receipt.get("state") == "complete" and not receipt.get("verification_pending")
+                and not receipt.get("check_error"))
+
+
+def recorder_app():
+    if ROOT.name == "MeetingRuntime" and ROOT.parent.name == "Resources":
+        return ROOT.parents[1] / "Helpers/MeetingRecorder.app"
+    return ROOT / "bin/MeetingRecorder.app"
+
+
+def model_home():
+    if ROOT.name == "MeetingRuntime" and ROOT.parent.name == "Resources":
+        # A signed .app must never be mutated to install engines or model weights.
+        version = read_json(ROOT / "plugin.json")["version"]
+        return Path.home() / ".codex/plugins/cache/ai-meeting-notes-local/ai-meeting-notes" / version / ".build"
+    return ROOT / ".build"
+
+
 def transcription_options(model="base"):
     """Ordered local CLI candidates; importing the server never imports MLX/Torch."""
     if model not in MODELS:
@@ -45,10 +72,10 @@ def transcription_options(model="base"):
         raise MeetingError("MEETING_NOTES_TRANSCRIPTION_ENGINE must be auto, mlx, or whisper.")
     options = []
     if preference != "whisper" and platform.system() == "Darwin" and platform.machine() == "arm64":
-        local = ROOT / ".build/mlx-venv/bin/mlx_whisper"
+        local = model_home() / "mlx-venv/bin/mlx_whisper"
         binary = str(local) if local.is_file() and os.access(local, os.X_OK) else shutil.which("mlx_whisper")
         if binary:
-            cached_model = ROOT / ".build/mlx-models" / model
+            cached_model = model_home() / "mlx-models" / model
             cached = (cached_model / "config.json").is_file() and any((cached_model / name).is_file() for name in ("weights.npz", "weights.safetensors"))
             model_path = str(cached_model) if cached else MLX_MODELS[model]
             options.append({"engine": "mlx", "binary": binary, "model": model_path})
@@ -76,6 +103,8 @@ def write_json(path, value):
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temp, path)
     finally:
         if os.path.exists(temp):
@@ -150,13 +179,36 @@ def pack_chunks(items, max_bytes=12000):
 
 class Store:
     def __init__(self, home=None):
-        self.home = Path(home or os.environ.get("MEETING_NOTES_HOME", Path.home() / "Library/Application Support/AI Meeting Notes/cache")).expanduser().resolve()
+        path = Path(home or os.environ.get("MEETING_NOTES_HOME", Path.home() / "Library/Application Support/AI Meeting Notes/cache")).expanduser().absolute()
+        # Never recreate an unmounted encrypted cache on the underlying disk.
+        from storage import Vault
+        vault = Vault(path)
+        if vault.enabled:
+            if not vault.mounted or not (vault.target / ".vault-id").is_file() or vault.target.is_symlink():
+                raise MeetingError("Unlock the encrypted cache in AI Meeting Notes before continuing.")
+            self.home = path
+        else:
+            self.home = path.resolve()
+            if self.home.parent.name == "volume" and self.home.parent.parent.name.endswith("-vault") \
+                    and not self.home.parent.is_mount():
+                raise MeetingError("Unlock the encrypted cache in AI Meeting Notes before continuing.")
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def configuration(self):
         # Destinations belong to the user cache, never the distributable package.
         defaults = read_json(ROOT / "config.json", {})
         return {**defaults, **read_json(self.home / "settings.json", {})}
+
+    def check_destination(self, receipt, *, allow_legacy=False):
+        target = self.configuration().get("meetings_page_id")
+        initial = os.environ.get("MEETING_NOTES_AUTOMATION_PARENT")
+        if initial is not None and initial != (target or ""):
+            raise MeetingError("The Meetings page changed during processing. Check the original destination before retrying.")
+        if receipt.get("parent_id") and receipt["parent_id"] != target:
+            raise MeetingError("This meeting belongs to another Meetings page. Reconnect its original parent before retrying.")
+        if not allow_legacy and receipt.get("page_id") and not receipt.get("parent_id"):
+            raise MeetingError("Verify this earlier page’s parent in Spaces before reusing its receipts.")
+        return target
 
     def configure_destination(self, meetings_page_id):
         if not isinstance(meetings_page_id, str) or not re.fullmatch(r"page_[a-zA-Z0-9]+", meetings_page_id):
@@ -185,7 +237,9 @@ class Store:
             raise MeetingError("Meeting not found.")
         return folder
 
-    def create(self, title, mode, participants=None, meeting_date=None):
+    def create(self, title, mode, participants=None, meeting_date=None, template=None, review=None):
+        from preferences import capture_options
+        options = capture_options(self, template, review)
         title = text(title, "title", 200)
         participants = participants or []
         if not isinstance(participants, list) or len(participants) > 100:
@@ -201,7 +255,7 @@ class Store:
         folder.mkdir(mode=0o700)
         meta = {"id": meeting_id, "title": title, "mode": mode, "participants": participants,
                 "created_at": now(), "meeting_date": date, "date_basis": "user" if meeting_date else "capture/import date",
-                "timezone": str(dt.datetime.now().astimezone().tzinfo)}
+                "timezone": str(dt.datetime.now().astimezone().tzinfo), **options}
         write_json(folder / "meeting.json", meta)
         return folder, meta
 
@@ -216,6 +270,11 @@ class Store:
 
     def job(self, folder, phase):
         job = read_json(folder / f"{phase}-job.json", {"state": "not_started"})
+        # Codex runs in a separate session. It can still be saving notes or
+        # uploading to the original parent after the coordinator has exited.
+        if (phase == "finish" and job["state"] in {"queued", "running", "error"}
+                and alive(job.get("codex_pid"))):
+            return {**job, "state": "running"}
         if job["state"] in {"queued", "running"} and not alive(job.get("pid")):
             # Allow launch to initialize its PID before diagnosing interruption.
             if time.time() - job.get("started_epoch", 0) > 5:
@@ -224,6 +283,27 @@ class Store:
 
     def retain_interruption(self, folder, rec):
         """Under the store lock, expose a dead recorder's files for review without publishing."""
+        if ((rec["state"] == "interrupted" and not alive(rec.get("pid"))) or
+                (rec["state"] == "error" and not self.has_saved_capture(folder, rec))) \
+                and not (folder / "transcript.json").exists() \
+                and any((folder / (name + ".segments")).is_dir() for name in ("microphone", "system")):
+            original = read_json(folder / "recorder.json")
+            if not (folder / "interrupted-recorder.json").exists():
+                write_json(folder / "interrupted-recorder.json", original)
+            helper = recorder_app() / "Contents/MacOS/MeetingRecorder"
+            try:
+                recovered = subprocess.run([str(helper), "--recover-segments", str(folder)],
+                                           capture_output=True, check=True, timeout=300, text=True)
+                result = json.loads(recovered.stdout)
+                partial = {**rec, "state": "error", "tracks": result["tracks"],
+                           "duration_seconds": result.get("duration_seconds"), "recovered_at": now(),
+                           "error": "Recovered interrupted audio. Check playback before publishing."}
+                if self.has_saved_capture(folder, partial):
+                    write_json(folder / "recorder.json", partial)
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+                # Keep every source fragment and the original receipt for a later attempt.
+                pass
+            return
         if rec["state"] != "interrupted" or not self.has_saved_capture(folder, rec):
             return
         original = read_json(folder / "recorder.json")
@@ -252,10 +332,14 @@ class Store:
             if folder.is_symlink():
                 continue
             recording = self.recorder(folder)
+            if recording["state"] in {"error", "interrupted"} and not self.has_saved_capture(folder, recording):
+                with self.lock():
+                    self.retain_interruption(folder, self.recorder(folder))
+                    recording = self.recorder(folder)
             if recording["state"] not in {"stopped", "error", "interrupted"} or not self.has_saved_capture(folder, recording):
                 continue
             status = self.status(folder.name)
-            if status["publication"]["state"] == "complete" or status["workflow"]["state"] in {"queued", "running"}:
+            if status["publication"]["state"] == "complete" or status["workflow"]["state"] in {"queued", "running", "review"}:
                 continue
             meetings.append({"id": folder.name, "title": status["meeting"]["title"],
                              "date": status["meeting"]["meeting_date"]})
@@ -285,7 +369,7 @@ class Store:
             dependencies["mlx_whisper"] = engines[0]["binary"]
         return {"cache_path": str(self.home), "destination": config, "active_recordings": active,
                 "dependencies": dependencies,
-                "recorder_built": (ROOT / "bin/MeetingRecorder.app/Contents/MacOS/MeetingRecorder").is_file(),
+                "recorder_built": (recorder_app() / "Contents/MacOS/MeetingRecorder").is_file(),
                 "recording_platform": "macOS 15 or later", "notes_engine": "Codex host",
                 "transcription_engine": ("local MLX Whisper" if engines[0]["engine"] == "mlx" else "local Whisper") if engines else "not installed",
                 "transcription_options": engines,
@@ -314,7 +398,7 @@ class Store:
             stop = self.home / "STOP-WATCHER"
             if stop.exists():
                 stop.unlink()
-            app = ROOT / "bin/MeetingRecorder.app"
+            app = recorder_app()
             if not (app / "Contents/MacOS/MeetingRecorder").is_file():
                 raise MeetingError("Build the recorder before enabling detection.")
             cmd = ["/usr/bin/open", "-n", str(app), "--args", "--watch", "--cache", str(self.home)]
@@ -324,19 +408,19 @@ class Store:
         return {"state": "starting", "recording_started": False,
                 "next_step": "Enable MeetingRecorder in macOS Accessibility if prompted. Detection never starts audio without your Start click."}
 
-    def start(self, title="Meeting", mode="online", participants=None, max_duration_minutes=180):
+    def start(self, title="Meeting", mode="online", participants=None, max_duration_minutes=180, template=None, review=None):
         if sys.platform != "darwin":
             raise MeetingError("Live recording requires macOS 15 or later; file imports work on other platforms.")
         if mode not in {"online", "in_person"}:
             raise MeetingError("mode must be online or in_person.")
         integer(max_duration_minutes, "max_duration_minutes", 1, 480)
-        app = ROOT / "bin/MeetingRecorder.app"
+        app = recorder_app()
         if not (app / "Contents/MacOS/MeetingRecorder").is_file():
             raise MeetingError("Recorder is not built. Run script/build_and_run.sh --build-only in the project.")
         with self.lock():
             if self.status()["active_recordings"]:
                 raise MeetingError("A recording is already active. Stop it before starting another.")
-            folder, meta = self.create(title, mode, participants)
+            folder, meta = self.create(title, mode, participants, template=template, review=review)
             write_json(folder / "recorder.json", {"state": "starting", "heartbeat": time.time(), "tracks": {}})
             try:
                 subprocess.run(["/usr/bin/open", "-n", str(app), "--args", "--capture-dir", str(folder), "--mode", mode,
@@ -363,22 +447,30 @@ class Store:
         folder = self.folder(meeting_id)
         with self.lock():
             rec = self.recorder(folder)
-            recovering = retry and rec["state"] in {"error", "interrupted"} and self.has_saved_capture(folder, rec)
-            if recovering:
+            if retry and rec["state"] in {"error", "interrupted"}:
                 self.retain_interruption(folder, rec)
+                rec = self.recorder(folder)
+            recovering = retry and rec["state"] in {"error", "interrupted"} and self.has_saved_capture(folder, rec)
             if rec["state"] not in {"stopped", "not_recorded"} and not recovering:
                 raise MeetingError("Audio must be finalized successfully before automatic processing.")
             status = self.status(meeting_id)
             pub = status["publication"]
             notes = read_json(folder / "notes.json", {})
-            if (pub.get("state") == "complete" and status["notes_current"]
+            job = self.job(folder, "finish")
+            if job["state"] in {"queued", "running"}:
+                return {"meeting_id": meeting_id, **job}
+            self.check_destination(pub, allow_legacy=True)
+            if pub.get("state") == "complete" and pub.get("check_error"):
+                raise MeetingError("Verify this meeting in Sync Center before taking further action.")
+            from preferences import pending_review
+            if (confirmed_page(pub, status["destination"].get("meetings_page_id")) and status["notes_current"]
+                    and not pending_review(self, folder) and not (folder / "revision-request.json").exists()
                     and pub.get("transcript_revision") == status["transcript_revision"]
                     and pub.get("notes_revision") == notes.get("revision")):
                 result = {"meeting_id": meeting_id, "state": "complete", "phase": "complete", "page_url": pub["page_url"], "finished_at": now()}
                 write_json(folder / "finish-job.json", result)
                 return result
-            job = self.job(folder, "finish")
-            if job["state"] in {"queued", "running"} or (job["state"] == "error" and not retry):
+            if job["state"] in {"error", "review"} and not retry:
                 return {"meeting_id": meeting_id, **job}
             if alive(job.get("codex_pid")):
                 raise MeetingError("An earlier publication is still running. Wait for it to exit before Retry.")
@@ -525,6 +617,10 @@ class Store:
     def save_notes(self, meeting_id, transcript_revision, notes):
         folder = self.folder(meeting_id)
         with self.lock():
+            if read_json(folder / "meeting.json").get("review") and self.job(folder, "finish")["state"] in {"queued", "running"}:
+                from preferences import pending_review
+                if not pending_review(self, folder):
+                    raise MeetingError("The approved version is being published. Wait before changing the notes.")
             transcript = read_json(folder / "transcript.json")
             if not transcript or transcript_revision != transcript["revision"]:
                 raise MeetingError("Transcript revision changed or is missing. Read all of the current transcript first.")
@@ -576,8 +672,11 @@ class Store:
             pub = read_json(folder / "publication.json", {"assets": {}})
             pub["state"] = "pending"
             write_json(folder / "publication.json", pub)
+        from preferences import pending_review
+        hold = pending_review(self, folder)
         return {"meeting_id": meeting_id, "notes_revision": result["revision"], "saved_locally": True,
-                "next_step": "Prepare and publish to Spaces; this is not yet a saved Spaces meeting."}
+                "review_required": hold, "next_step": "Leave this draft in Sync Center for approval. Do not publish." if hold
+                else "Prepare and publish to Spaces. This is not yet a saved Spaces meeting."}
 
     def render_notes(self, folder):
         notes = read_json(folder / "notes.json")["notes"]
@@ -617,6 +716,9 @@ class Store:
 
     def publication(self, meeting_id, start_chunk=0, limit=3):
         folder = self.folder(meeting_id)
+        from preferences import require_approval
+        require_approval(self, folder)
+        self.check_destination(read_json(folder / "publication.json", {}))
         integer(start_chunk, "start_chunk", 0, 10**8)
         integer(limit, "limit", 1, 5)
         if self.job(folder, "prepare")["state"] != "ready":
@@ -651,17 +753,27 @@ class Store:
 
     def receipt(self, meeting_id, stage, page_id, page_url=None, asset_name=None, reference=None, sha256=None, verified=False, byte_size=None):
         folder = self.folder(meeting_id)
+        from preferences import require_approval
         if not isinstance(page_id, str) or not re.fullmatch(r"page_[A-Za-z0-9_-]+", page_id):
             raise MeetingError("Use the canonical Page ID returned by Pages.")
         if page_url is not None and page_url != f"https://chatgpt.com/space/{page_id}":
             raise MeetingError("page_url must be the canonical HTTPS URL for this Page ID.")
         with self.lock():
+            require_approval(self, folder)
             pub = read_json(folder / "publication.json", {"state": "pending", "assets": {}})
+            target = self.check_destination(pub)
+            if not target:
+                raise MeetingError("Configure the Meetings parent before saving publication receipts.")
+            if page_id == target:
+                raise MeetingError("Use a dated child page for this meeting. Keep the Meetings parent as the index.")
             if pub.get("page_id") and pub["page_id"] != page_id:
                 raise MeetingError("This meeting is already linked to another Page. Reuse it to avoid duplicates.")
-            pub.update(page_id=page_id, page_url=page_url or pub.get("page_url"), updated_at=now())
+            if stage == "page" and pub.get("page_id") == page_id and (not page_url or pub.get("page_url") == page_url):
+                return pub
+            pub.update(page_id=page_id, page_url=page_url or pub.get("page_url"), parent_id=target)
             if stage == "page":
-                pub["state"] = "page_created"
+                if pub.get("state") not in ("complete", "uploading"):
+                    pub["state"] = "page_created"
             elif stage == "asset":
                 manifest = read_json(folder / "publication-manifest.json")
                 asset = next((a for a in manifest["assets"] if a["name"] == asset_name), None) if manifest else None
@@ -673,6 +785,13 @@ class Store:
                     raise MeetingError("Confirm file_access_confirmed from the upload receipt before recording it.")
                 if byte_size is not None and (type(byte_size) is not int or byte_size != asset["byte_size"]):
                     raise MeetingError("Upload byte_size does not match the prepared file.")
+                if any(item.get("reference") == reference and item.get("sha256") != sha256 for item in pub["assets"].values()):
+                    raise MeetingError("A different attachment already uses this reference. Check upload receipts.")
+                prior = pub["assets"].get(asset_name, {})
+                if prior.get("sha256") == sha256 and prior.get("confirmed_at"):
+                    if prior.get("reference") != reference:
+                        raise MeetingError("This file already has a verified reference. Reuse the original.")
+                    return pub
                 pub["assets"][asset_name] = {"reference": reference, "sha256": sha256, "confirmed_at": now(),
                                              "file_access_confirmed": True, "byte_size": asset["byte_size"]}
                 pub["state"] = "uploading"
@@ -687,9 +806,20 @@ class Store:
                     raise MeetingError("Missing confirmed asset uploads: " + ", ".join(missing))
                 if verified is not True or not pub.get("page_url"):
                     raise MeetingError("Read back the Page, verify all content/links and parent indexing, then set verified=true.")
-                pub.update(state="complete", completed_at=now(), transcript_revision=transcript["revision"], notes_revision=notes["revision"])
+                from space_reader import assets
+                assets(pub, manifest)
+                if pub.get("state") == "complete" and pub.get("notes_revision") == notes["revision"] \
+                        and pub.get("transcript_revision") == transcript["revision"]:
+                    return pub
+                pub.update(state="complete", completed_at=now(), transcript_revision=transcript["revision"],
+                           notes_revision=notes["revision"])
+                if os.environ.get("MEETING_NOTES_AUTOMATION_ID") == meeting_id:
+                    pub["verification_pending"] = True
+                pub.pop("check_error", None)
+                pub.pop("checked_at", None)
             else:
                 raise MeetingError("stage must be page, asset, or complete.")
+            pub["updated_at"] = now()
             write_json(folder / "publication.json", pub)
         return pub
 

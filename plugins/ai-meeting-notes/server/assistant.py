@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,20 +11,12 @@ import subprocess
 import sys
 import tempfile
 
-from core import ACTIVE, MeetingError, Store, read_json, text, write_json
+sys.dont_write_bytecode = True
+from core import ACTIVE, MeetingError, Store, confirmed_page, read_json, text, write_json
 
-
-def folders(store):
-    for path in store.home.iterdir():
-        if re.fullmatch("[0-9a-f]{32}", path.name) and not path.is_symlink() and (path / "meeting.json").is_file():
-            yield path
-
-
-def local(folder, name):
-    path = folder / name
-    if path.is_symlink():
-        raise MeetingError("Unexpected meeting file link.")
-    return read_json(path, {})
+import insights
+import preferences
+from insights import folders, local
 
 
 def rows_for(store, folder):
@@ -40,18 +31,26 @@ def rows_for(store, folder):
     transcript = local(folder, "transcript.json")
     revision = transcript.get("revision")
     current = bool(revision and notes.get("transcript_revision") == revision and notes.get("revision"))
-    verified = bool(current and pub.get("state") == "complete" and pub.get("page_url")
-                    and pub.get("transcript_revision") == revision and pub.get("notes_revision") == notes["revision"])
+    completed = bool(current and pub.get("state") == "complete"
+                     and pub.get("transcript_revision") == revision and pub.get("notes_revision") == notes["revision"])
     busy = job["state"] in ("queued", "running")
+    parent = store.configuration().get("meetings_page_id")
+    moved = bool(pub.get("parent_id") and pub["parent_id"] != parent)
+    review = bool(current and not moved and not busy and preferences.pending_review(store, folder))
+    verified = completed and not busy and not review and confirmed_page(pub, parent)
     imported = rec == "not_recorded" and meta["mode"] == "import"
-    retry = not busy and not verified and (imported or
+    retry = not moved and not busy and not completed and not review and (imported or
         (rec in ("error", "stopped", "interrupted") and store.has_saved_capture(folder, recording)))
     phase = {"transcribe": "Transcribing", "notes": "Writing notes", "publish": "Publishing",
              "backoff": "Waiting to retry"}.get(job.get("phase"), "Queued")
     if rec in ACTIVE:
         state = "Paused" if recording.get("paused") else "Recording"
-    elif verified:
-        state = "Verified in Spaces"
+    elif moved:
+        state = "Different Meetings page"
+    elif review:
+        state = "Ready for review"
+    elif completed and not busy:
+        state = "Verified in Spaces" if verified else "Check Spaces"
     elif busy:
         state = phase
     elif rec in ("error", "interrupted"):
@@ -65,19 +64,21 @@ def rows_for(store, folder):
     else:
         state = "Local only"
     base = dict(meeting=folder.name, title=meta["title"], date=meta["meeting_date"])
-    summary = dict(base, state=state, retry=retry, busy=busy, verified=verified,
-                   detail=str(job.get("error") or recording.get("error") or "")[:450],
+    duration = recording.get("duration_seconds")
+    if not duration and transcript.get("segments"):
+        duration = transcript["segments"][-1].get("end")
+    url = pub.get("page_url") or ""
+    readable = rec not in ACTIVE and bool(revision or current or url or (folder / "audio.wav").is_file()
+                                        or store.has_saved_capture(folder, recording))
+    summary = dict(base, state=state, retry=retry, busy=busy, verified=verified, draftOnly=bool(meta.get("review")),
+                   readable=readable,
+                   review=review, notesRevision=notes.get("revision") if current else None,
+                   series=insights.series_title(folder, meta["title"]), duration=duration,
+                   checked=pub.get("checked_at"), checkError=pub.get("check_error"),
+                   url=url if re.fullmatch(r"https://chatgpt\.com/space/page_[a-zA-Z0-9_-]+", url) else None,
+                   detail=str(pub.get("check_error") or job.get("error") or recording.get("error") or "")[:450],
                    partial=rec in ("error", "interrupted"))
-    tasks = []
-    if current:
-        overrides = local(folder, ".action-status.json")
-        for index, action in enumerate(notes["notes"]["actions"]):
-            key = hashlib.sha256(json.dumps([notes["revision"], index, action], sort_keys=True).encode()).hexdigest()
-            change = overrides.get(key, {})
-            segment = transcript["segments"][action["evidence"][0]]
-            tasks.append(dict(base, id=key, task=action["task"], owner=action["owner"], due=action["due_date"],
-                              seconds=segment.get("start"), done=change.get("done", False),
-                              priority=change.get("priority", "Normal")))
+    tasks = list(insights.task_rows(folder, base, notes, transcript)) if current else []
     if current:
         decisions = notes["notes"].get("decisions", [])
         questions = notes["notes"].get("open_questions", [])
@@ -196,11 +197,31 @@ def ask(store, args):
 def handle(store, args):
     operation = args["operation"]
     if operation == "ask":
+        if args.get("scope") == "spaces":
+            from space_reader import ask as ask_spaces
+            return ask_spaces(store, args)
         return ask(store, args)
-    if operation == "update":
+    if operation == "brief":
+        return dict(series=insights.brief(store, args))
+    if operation in ("insights", "speakers", "label"):
+        if operation != "insights":
+            import speakers
+            if operation == "speakers":
+                speakers.analyze(store, args)
+            else:
+                speakers.label(store, args)
+        return insights.details(store, args)
+    if operation == "series":
+        insights.group(store, args)
+    elif operation == "verify":
+        from space_reader import verify
+        verify(store, args["meeting"])
+    elif operation in ("approve", "revise"):
+        preferences.decide(store, args, revise=operation == "revise")
+    elif operation == "update":
         update_task(store, args)
     elif operation == "retry":
-        if not store.configuration().get("meetings_page_id"):
+        if not store.configuration().get("meetings_page_id") and not preferences.pending_review(store, store.folder(args["meeting"])):
             raise MeetingError("Configure a Meetings page before publishing.")
         item, _ = rows_for(store, store.folder(args["meeting"]))
         if not item["retry"]:

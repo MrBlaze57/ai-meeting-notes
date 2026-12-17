@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AudioToolbox
 import AVFoundation
 import CoreAudio
@@ -45,6 +46,48 @@ enum CapturePreflight {
     }
 
     static var selectedUID: String? { UserDefaults.standard.string(forKey: "capture.microphone") }
+
+    static func select(_ uid: String?) {
+        UserDefaults.standard.set(uid, forKey: "capture.microphone")
+    }
+
+    // Used by the Applications launcher. This is deliberately separate from
+    // live diagnostics. Querying permissions must never request one.
+    static func status(selecting uid: String? = nil) throws -> Data {
+        let devices = microphones
+        if let uid {
+            guard uid == "default" || devices.contains(where: { $0.uniqueID == uid }) else {
+                throw NSError(domain: "MeetingRecorder", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "That microphone is no longer connected."])
+            }
+            select(uid == "default" ? nil : uid)
+            // The CLI exits immediately and a separate app process reads this value.
+            UserDefaults.standard.synchronize()
+        }
+        var value: [String: Any] = [
+            "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            "system": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted(),
+            "inputs": devices.map { ["id": $0.uniqueID, "name": $0.localizedName] }
+        ]
+        if let selectedUID { value["input"] = selectedUID }
+        return try JSONSerialization.data(withJSONObject: value, options: .sortedKeys)
+    }
+
+    static func populate(_ picker: NSPopUpButton, selected: String?, showDisconnected: Bool = true) {
+        picker.removeAllItems()
+        picker.addItem(withTitle: "System default microphone")
+        for device in microphones {
+            let item = NSMenuItem(title: device.localizedName, action: nil, keyEquivalent: "")
+            item.representedObject = device.uniqueID
+            picker.menu?.addItem(item)
+            if device.uniqueID == selected { picker.select(item) }
+        }
+        if showDisconnected, let selected, picker.indexOfSelectedItem == 0 {
+            picker.addItem(withTitle: "Selected microphone disconnected — choose another")
+            picker.lastItem?.representedObject = selected
+            picker.selectItem(at: picker.numberOfItems - 1)
+        }
+    }
 
     static func configure(_ input: AVAudioInputNode, uid: String) throws {
         let error = NSError(domain: "MeetingRecorder", code: 2, userInfo: [

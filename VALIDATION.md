@@ -1,5 +1,20 @@
 # Validation
 
+## Unified Mac and mobile preview
+
+The preview passed all 171 tests on Python 3.13, the Mac build and the available mobile host checks. Use an isolated development checkout and synthetic data for these checks. Historical results below apply to earlier revisions.
+
+| Check | Evidence and limits |
+| --- | --- |
+| `python3 -m unittest discover -s tests -v` | Exercises recovery, review and approval, original destination checks, attachment evidence, export contents, retention, phone imports, updater validation and installer rollback. The suite uses temporary libraries, generated audio and simulated services. Use Python 3.11 or newer. |
+| `./script/build_and_run.sh --build-only` and `python3 -B scripts/verify-unified.py` | Built the unified app and verified nested signatures, embedded source parity, a local text import, the 13-tool MCP listing and the last transcript segment. Verified the installed destination with the read-only preflight command `python3 -B scripts/install-unified.py`. No live installation was performed. |
+| `./script/build_launcher.sh --test-navigation` | Tested Back via button and shortcut, window close and reopen, navigation to Home and Sync Center, retained recording setup and all six Settings panels. |
+| `python3 -B scripts/verify-unified.py --speech` | With a cached base model and macOS speech synthesis available, MLX and the CPU Whisper path both transcribed the end of a generated 8.4-second clip. Checked local acoustic analysis, prepared MP3 duration, transcript content and both attachment digests. Repeat with `MEETING_NOTES_TRANSCRIPTION_ENGINE=whisper` to select CPU Whisper. Notes in this fixture are supplied locally. |
+| `python3 -B scripts/test-vault.py` | Created an encrypted sparse disk image using a temporary cache. Checked the original backup, lock, refusal of plaintext fallback and unlock with file readback. No user library migration was performed. |
+| `./ios/validate.sh` | Checked the project, target membership, local archive and retry behavior, Swift to Python exchange, offline queue, Watch receipts, shortcut routes and stale Live Activity controls. The simulator step was skipped because the iOS and watchOS SDKs were unavailable. |
+
+These checks establish local behavior only. Before release, test a consented online and in-person recording, microphone switching, permission continuity after upgrade and a complete publication in a designated test library. Check the dated child, final transcript passage, parent link, attachments, preserved edits and playback. Signed and notarized updates still need real upgrade and rollback trials. Validate lock-screen controls, interruptions, Watch transfers and iCloud delivery on physical devices.
+
 ## Current public-source preparation
 
 - Per-user destination settings replace account-specific Page IDs and machine-specific MCP paths.
