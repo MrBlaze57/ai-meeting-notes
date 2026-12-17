@@ -14,6 +14,14 @@ if [[ "$MODE" == run || "$MODE" == --verify ]]; then
   RECORDER_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$TASK_PLUGIN_ROOT/plugin.json")"
   INSTALLED_PLUGIN="${CODEX_HOME:-$HOME/.codex}/plugins/cache/ai-meeting-notes-local/ai-meeting-notes/$RECORDER_VERSION"
   if [[ -d "$INSTALLED_PLUGIN" ]]; then
+    FRONTEND="/Applications/AI Meeting Notes.app"
+    if [[ -x "$FRONTEND/Contents/MacOS/MeetingNotesLauncher" &&
+          "$INSTALLED_PLUGIN" == "$HOME/.codex/plugins/cache/ai-meeting-notes-local/ai-meeting-notes/$RECORDER_VERSION" &&
+          "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$FRONTEND/Contents/Info.plist")" == "$RECORDER_VERSION" &&
+          "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$FRONTEND/Contents/Info.plist")" == com.johnhernandez.ai-meeting-notes.launcher ]]; then
+      # A normal open reuses the pinned application, including after closing its window.
+      exec /usr/bin/open "$FRONTEND"
+    fi
     RECORDER_APP="$INSTALLED_PLUGIN/bin/MeetingRecorder.app"
     if [[ ! -x "$RECORDER_APP/Contents/MacOS/MeetingRecorder" ]]; then
       echo "Build the installed recorder first with python3 scripts/build-installed.py." >&2

@@ -21,6 +21,8 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     var statusItem: NSStatusItem?
     var window: NSWindow?
     var meetingLibrary: MeetingLibraryWindow?
+    private var libraryNavigation: LibraryNavigation?
+    private var libraryBackItem: NSMenuItem?
     var state = "idle"
     var message = ""
     var quitAfterEmptyCaptureError = false
@@ -110,6 +112,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         meetings.keyEquivalentModifierMask = [.command, .shift]
         meetings.target = self
         commands.addItem(meetings)
+        libraryBackItem = commands.addItem(withTitle: "Back to Recorder", action: #selector(LibraryNavigation.goBack), keyEquivalent: "[")
         commands.addItem(NSMenuItem(title: "Quit AI Meeting Notes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appItem.submenu = commands
         appMenu.addItem(appItem)
@@ -752,9 +755,23 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
-    @objc func showMeetingLibrary() {
-        if meetingLibrary == nil { meetingLibrary = MeetingLibraryWindow(cache: cacheDirectory) }
+    @MainActor @objc func showMeetingLibrary() {
+        if meetingLibrary == nil {
+            meetingLibrary = MeetingLibraryWindow(cache: cacheDirectory)
+            // Capture and processing helpers own their own independent windows.
+            if manualModePicker != nil, let libraryWindow = meetingLibrary?.window {
+                libraryNavigation = LibraryNavigation(window: libraryWindow) { [weak self] in
+                    self?.libraryBackItem?.target = nil
+                    self?.showDetectionSettings()
+                }
+            }
+        }
+        if meetingLibrary?.window?.isMiniaturized == true { meetingLibrary?.window?.deminiaturize(nil) }
         meetingLibrary?.open(meetingID: directory?.lastPathComponent)
+        if let libraryNavigation, meetingLibrary?.window?.isVisible == true {
+            libraryBackItem?.target = libraryNavigation
+            window?.orderOut(nil)
+        }
     }
     @objc func openNotes() {
         if let url = processingURL { NSWorkspace.shared.open(url); return }
