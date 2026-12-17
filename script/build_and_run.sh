@@ -27,8 +27,25 @@ if [[ "$MODE" == run || "$MODE" == --verify ]]; then
   fi
 fi
 
-# Never rebuild while a recorder process is running.
-if pgrep -x MeetingRecorder >/dev/null; then
+# Never overwrite a running bundle. An installed detector can keep watching
+# during a build-only check if every process uses a different executable.
+recorder_in_use() {
+  local pids pid executable lookup=0 target="$RECORDER_APP/Contents/MacOS/MeetingRecorder"
+  pids="$(pgrep -x MeetingRecorder)" || lookup=$?
+  case "$lookup" in
+    1) return 1 ;; # No recorder running.
+    0) [[ -n "$pids" ]] || return 0 ;;
+    *) return 0 ;; # Unable to verify. Leave the bundle alone.
+  esac
+  [[ "$MODE" == --build-only ]] || return 0
+  for pid in $pids; do
+    executable="$(ps -ww -p "$pid" -o comm=)" || return 0
+    [[ "$executable" == /*/MeetingRecorder.app/Contents/MacOS/MeetingRecorder && -x "$executable" ]] || return 0
+    [[ "$executable" != "$target" && ! "$executable" -ef "$target" ]] || return 0
+  done
+  return 1
+}
+if recorder_in_use; then
   if [[ "$MODE" == run && -x "$RECORDER_APP/Contents/MacOS/MeetingRecorder" ]]; then
     exec /usr/bin/open -n "$RECORDER_APP"
   fi

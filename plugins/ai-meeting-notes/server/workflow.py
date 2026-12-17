@@ -19,6 +19,10 @@ LOCAL_TOOLS = ["meeting_status", "read_transcript", "save_notes", "prepare_publi
 PAGE_TOOLS = ["read_page", "find_pages", "list_pages", "create_page", "edit_page", "write_page_reference", "read_page_reference"]
 
 
+class TemporaryConnectionError(MeetingError):
+    """No remote write was attempted during this turn."""
+
+
 def prompt(meeting_id):
     instructions = (ROOT / "skills/meeting-notes/SKILL.md").read_text(encoding="utf-8")
     publication = (ROOT / "skills/meeting-notes/references/spaces.md").read_text(encoding="utf-8")
@@ -124,6 +128,7 @@ def publish(store, folder, progress):
         deadline.daemon = True
         deadline.start()
         failure = None
+        remote_write = False
         try:
             for line in proc.stdout:
                 events.write(line)
@@ -135,10 +140,14 @@ def publish(store, folder, progress):
                 item = event.get("item", {})
                 if item.get("type") == "mcp_tool_call":
                     name = item.get("tool", "")
+                    if name.split(".")[-1] in {"create_page", "edit_page", "write_page_reference"}:
+                        remote_write = True
                     if name == "prepare_publication" or "chatgpt_space." in name:
                         progress("publish")
                 if event.get("type") in {"error", "turn.failed"}:
                     failure = event.get("message") or event.get("error") or "Codex background turn failed."
+                if event.get("type") == "turn.completed":
+                    failure = None
             result = proc.wait()
         finally:
             deadline.cancel()
@@ -149,7 +158,23 @@ def publish(store, folder, progress):
             raise MeetingError("Automatic publication timed out. Click Retry to resume saved checkpoints.")
         if result != 0 or failure:
             detail = str(failure) if failure else stderr_path.read_text(encoding="utf-8")[-2000:].strip()
+            transient = ("connection refused", "network is unreachable", "temporary failure in name resolution",
+                         "could not resolve host", "failed to lookup address", "connection reset by peer")
+            if not remote_write and any(reason in detail.lower() for reason in transient):
+                raise TemporaryConnectionError("Connection to Codex failed. Check your connection and retry.")
             raise MeetingError("Codex could not finish automatic publication: " + (detail or f"exit {result}"))
+
+
+def publish_with_retries(store, folder, progress):
+    for delay in (10, 30, None):
+        progress("notes")
+        try:
+            return publish(store, folder, progress)
+        except TemporaryConnectionError:
+            if delay is None:
+                raise
+            progress("backoff", retry_at=time.time() + delay)
+            time.sleep(delay)
 
 
 def finish(store, meeting_id, attempt):
@@ -191,8 +216,7 @@ def finish(store, meeting_id, attempt):
                 time.sleep(1)
             if not (folder / "transcript.json").is_file() or store.job(folder, "transcribe")["state"] == "error":
                 work(store, meeting_id, "transcribe")
-            progress("notes")
-            publish(store, folder, progress)
+            publish_with_retries(store, folder, progress)
             status = store.status(meeting_id)
             pub = status["publication"]
             notes = read_json(folder / "notes.json", {})

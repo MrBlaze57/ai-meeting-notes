@@ -222,6 +222,15 @@ class Store:
                 job = {**job, "state": "error", "error": "Processing worker exited. Retry to resume from saved files."}
         return job
 
+    def retain_interruption(self, folder, rec):
+        """Under the store lock, expose a dead recorder's files for review without publishing."""
+        if rec["state"] != "interrupted" or not self.has_saved_capture(folder, rec):
+            return
+        original = read_json(folder / "recorder.json")
+        if original and original["state"] in ACTIVE and not alive(original.get("pid")):
+            write_json(folder / "interrupted-recorder.json", original)
+            write_json(folder / "recorder.json", {**rec, "state": "error", "recovered_at": now()})
+
     def has_saved_capture(self, folder, recording):
         """Check the finalized receipt and files for the mode's required tracks."""
         mode = read_json(folder / "meeting.json")["mode"]
@@ -232,7 +241,7 @@ class Store:
         for name in required:
             track = tracks.get(name, {})
             path = folder / (name + ".caf")
-            if track.get("file") != path.name or track.get("frames", 0) <= 0 or not path.is_file() or not path.stat().st_size:
+            if track.get("file") != path.name or track.get("frames", 0) <= 0 or path.is_symlink() or not path.is_file() or not path.stat().st_size:
                 return False
         return True
 
@@ -243,7 +252,7 @@ class Store:
             if folder.is_symlink():
                 continue
             recording = self.recorder(folder)
-            if recording["state"] not in {"stopped", "error"} or not self.has_saved_capture(folder, recording):
+            if recording["state"] not in {"stopped", "error", "interrupted"} or not self.has_saved_capture(folder, recording):
                 continue
             status = self.status(folder.name)
             if status["publication"]["state"] == "complete" or status["workflow"]["state"] in {"queued", "running"}:
@@ -354,7 +363,9 @@ class Store:
         folder = self.folder(meeting_id)
         with self.lock():
             rec = self.recorder(folder)
-            recovering = retry and rec["state"] == "error" and self.has_saved_capture(folder, rec)
+            recovering = retry and rec["state"] in {"error", "interrupted"} and self.has_saved_capture(folder, rec)
+            if recovering:
+                self.retain_interruption(folder, rec)
             if rec["state"] not in {"stopped", "not_recorded"} and not recovering:
                 raise MeetingError("Audio must be finalized successfully before automatic processing.")
             status = self.status(meeting_id)
@@ -392,17 +403,28 @@ class Store:
 
     def resume_pending(self):
         """Recover a crash between audio finalization and dispatch; never start capture."""
+        with self.lock():
+            for path in self.home.glob("*/recorder.json"):
+                if path.is_symlink() or path.parent.is_symlink():
+                    continue
+                try:
+                    folder = self.folder(path.parent.name)
+                    self.retain_interruption(folder, self.recorder(folder))
+                except (MeetingError, KeyError, OSError, ValueError, TypeError, AttributeError):
+                    continue
         for marker in self.home.glob("*/AUTO-PROCESS"):
             folder = marker.parent
-            if not (folder / "meeting.json").exists() or self.recorder(folder)["state"] not in {"stopped", "not_recorded"}:
-                continue
-            raw = read_json(folder / "finish-job.json", {"state": "not_started"})
-            job = self.job(folder, "finish")
-            if job["state"] == "not_started" or (raw["state"] in {"queued", "running"} and job["state"] == "error"):
-                try:
+            try:
+                if folder.is_symlink() or marker.is_symlink() or not (folder / "meeting.json").exists():
+                    continue
+                if self.recorder(folder)["state"] not in {"stopped", "not_recorded"}:
+                    continue
+                raw = read_json(folder / "finish-job.json", {"state": "not_started"})
+                job = self.job(folder, "finish")
+                if job["state"] == "not_started" or (raw["state"] in {"queued", "running"} and job["state"] == "error"):
                     self.finish_meeting(folder.name, retry=True)
-                except Exception as error:
-                    print("Automatic meeting recovery: " + str(error), file=sys.stderr)
+            except Exception as error:
+                print("Automatic meeting recovery: " + str(error), file=sys.stderr)
 
     def put_transcript(self, folder, segments, engine):
         clean = []

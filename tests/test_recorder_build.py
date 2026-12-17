@@ -1,5 +1,7 @@
 import hashlib
 import importlib.util
+import os
+import plistlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +18,7 @@ class BuildTools:
     def __init__(self):
         self.compiles = 0
         self.signers = []
+        self.sign_flags = []
         self.fail_signing = False
 
     def run(self, args, check=False, **kwargs):
@@ -32,6 +35,9 @@ class BuildTools:
             seal = bundle / "Contents/signature-fixture"
             if "--force" in args:
                 self.signers.append(args[args.index("--sign") + 1])
+                self.sign_flags.append(args)
+                if "--entitlements" in args:
+                    self.entitlements = plistlib.loads(Path(args[args.index("--entitlements")+1]).read_bytes())
                 if self.fail_signing:
                     code = 1
                 else:
@@ -60,6 +66,49 @@ class RecorderBuildTest(unittest.TestCase):
 
     def build(self, identity=None):
         return builder.build(self.root, identity, self.tools.run)
+
+    def test_build_only_keeps_running_apps_intact(self):
+        def executable(path, body):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/bash\n" + body + "\n")
+            path.chmod(0o755)
+            return path
+
+        script = executable(self.root / "script/build_and_run.sh",
+                            (SOURCE.parents[3] / "script/build_and_run.sh").read_text())
+        plugin = self.root / "plugins/ai-meeting-notes"
+        executable(plugin / "scripts/build-recorder", "echo called-builder")
+        relative = "bin/MeetingRecorder.app/Contents/MacOS/MeetingRecorder"
+        current = executable(plugin / relative, "exit 1")
+        installed = executable(self.root / "other copy" / relative, "exit 1")
+        alias = self.root / "alias"
+        alias.symlink_to(plugin, target_is_directory=True)
+        executable(self.root / "pgrep", 'echo 11; echo 12; exit "$LOOKUP"')
+        executable(self.root / "ps", 'if [[ $3 == 11 ]]; then echo "$FIRST"; else echo "$SECOND"; fi')
+        for lookup, second, allowed in [(0, installed, True), (0, current, False),
+                                         (0, alias / relative, False), (0, "unknown", False),
+                                         (1, current, True), (3, installed, False)]:
+            with self.subTest(lookup=lookup, second=second):
+                env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                           LOOKUP=str(lookup), FIRST=str(installed), SECOND=str(second))
+                result = subprocess.run([str(script), "--build-only"], env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if allowed else 1, result.stderr)
+                self.assertEqual("called-builder" in result.stdout, allowed)
+
+    def test_new_native_file_is_part_of_build_fingerprint(self):
+        self.build()
+        (self.root / "native/MeetingTools.swift").write_text("tools")
+        bundle, changed = self.build()
+        self.assertTrue(changed)
+        self.assertIn(b"tools", (bundle / "Contents/MacOS/MeetingRecorder").read_bytes())
+
+    def test_release_signing_uses_audio_input_and_runtime(self):
+        self.build("Developer ID Application: Fixture (EXAMPLE123)")
+        args = self.tools.sign_flags[-1]
+        self.assertEqual(args[args.index("--options")+1], "runtime")
+        self.assertIn("--timestamp", args)
+        self.assertEqual(self.tools.entitlements, {"com.apple.security.device.audio-input": True})
 
     def test_unchanged_build_preserves_binary_and_signature(self):
         bundle, changed = self.build()

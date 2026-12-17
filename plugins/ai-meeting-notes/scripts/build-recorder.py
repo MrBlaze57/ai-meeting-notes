@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ def build(root, identity=None, run=subprocess.run):
     signer = identity or receipt.get("signer") or "-"
     version = run(["swiftc", "-version"], capture_output=True, text=True, check=True).stdout
     target = platform.machine() + "-apple-macos15.0"
-    sources = [root / "native" / name for name in ("MeetingRecorder.swift", "MeetingDetector.swift", "RecordingUI.swift", "MeetingLibrary.swift")]
+    sources = sorted((root / "native").glob("*.swift"))
     inputs = [*sources, root / "scripts/write-plist.py", root / "scripts/build-recorder.py", root / "assets/AppIcon.icns"]
     digest = hashlib.sha256(json.dumps([version, target, signer]).encode())
     for path in inputs:
@@ -56,7 +57,12 @@ def build(root, identity=None, run=subprocess.run):
         resources = candidate / "Contents/Resources"
         resources.mkdir()
         shutil.copy2(root / "assets/AppIcon.icns", resources / "AppIcon.icns")
-        run(["/usr/bin/codesign", "--force", "--sign", signer, "--identifier", IDENTIFIER, str(candidate)], check=True)
+        sign = ["/usr/bin/codesign", "--force", "--sign", signer, "--identifier", IDENTIFIER]
+        if signer.startswith("Developer ID Application:"):
+            entitlements = Path(temp) / "audio-input.plist"
+            entitlements.write_bytes(plistlib.dumps({"com.apple.security.device.audio-input": True}))
+            sign += ["--options", "runtime", "--timestamp", "--entitlements", str(entitlements)]
+        run([*sign, str(candidate)], check=True)
         run(["/usr/bin/codesign", "--verify", "--strict", str(candidate)], check=True)
         # Keep the existing app if compilation or signing fails. Candidate code
         # is verified before replacing any installed build.

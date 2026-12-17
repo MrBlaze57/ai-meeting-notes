@@ -103,7 +103,8 @@ enum MeetingAccessibility {
             for window in windows.prefix(12) {
                 if (value(window, kAXMinimizedAttribute) as? Bool) == true { continue }
                 let title = value(window, kAXTitleAttribute) as? String ?? ""
-                var url = value(window, kAXDocumentAttribute) as? String
+                let browser = MeetingRules.browsers.contains(app.bundleIdentifier ?? "")
+                var url = browser ? value(window, kAXDocumentAttribute) as? String : nil
                 var labels: [String] = []
                 var queue: [(AXUIElement, Int)] = [(window, 0)]
                 var index = 0
@@ -112,8 +113,14 @@ enum MeetingAccessibility {
                     let (node, depth) = queue[index]
                     index += 1
                     let role = value(node, kAXRoleAttribute) as? String ?? ""
-                    if role == "AXWebArea", let webURL = value(node, kAXURLAttribute) as? URL { url = webURL.absoluteString }
-                    if role == kAXTextFieldRole, let candidate = value(node, kAXValueAttribute) as? String,
+                    if browser, role == "AXWebArea", let webURL = value(node, kAXURLAttribute) as? URL { url = webURL.absoluteString }
+                    // Only inspect a browser address field when a document URL
+                    // is unavailable. Never read arbitrary meeting/chat text.
+                    if browser, url == nil, role == kAXTextFieldRole,
+                       (value(node, kAXSubroleAttribute) as? String) != "AXSecureTextField",
+                       let description = value(node, kAXDescriptionAttribute) as? String,
+                       ["address", "url", "smart search"].contains(where: { description.localizedCaseInsensitiveContains($0) }),
+                       let candidate = value(node, kAXValueAttribute) as? String,
                        candidate.range(of: "^(https?://)?(meet\\.google\\.com|teams\\.(microsoft|live)\\.com|[a-z0-9.-]*zoom\\.us)/", options: .regularExpression) != nil {
                         url = candidate
                     }
@@ -146,5 +153,33 @@ enum DetectionFixtures {
         }
         let output = try JSONEncoder().encode(results)
         print(String(decoding: output, as: UTF8.self))
+    }
+}
+
+// A minimized window and a completed call can look identical. Suggest an
+// explicit Stop only after multiple stable observations, never end capture.
+struct CallEndGate {
+    private var sightings = 0
+    private var absentSince: Double?
+    private var misses = 0
+    private var offered = false
+
+    mutating func observe(visible: Bool, now: Double) -> Bool {
+        guard !offered else { return false }
+        if visible {
+            sightings = min(2, sightings + 1)
+            absentSince = nil
+            misses = 0
+        } else if sightings < 2 {
+            sightings = 0
+        } else {
+            misses += 1
+            if absentSince == nil { absentSince = now }
+            if let absentSince, misses >= 3, now - absentSince >= 30 {
+                offered = true
+                return true
+            }
+        }
+        return false
     }
 }

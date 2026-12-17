@@ -10,67 +10,13 @@ private struct SavedMeeting: Decodable {
     let date: String
 }
 
-// All file writes happen on one serial audio queue. Timestamp gaps are padded
-// with silence so the two sources remain aligned after interruptions/silence.
-final class AudioTrack {
-    let name: String
-    let url: URL
-    var file: AVAudioFile?
-    var firstTime: Double?
-    var receivedFrames: Int64 = 0
-    let baseline: Double
-
-    init(name: String, directory: URL, baseline: Double) {
-        self.name = name
-        self.url = directory.appendingPathComponent(name + ".caf")
-        self.baseline = baseline
-    }
-
-    func append(_ buffer: AVAudioPCMBuffer, at timestamp: Double) throws {
-        guard buffer.frameLength > 0 else { return }
-        if file == nil {
-            file = try AVAudioFile(forWriting: url, settings: buffer.format.settings,
-                                   commonFormat: buffer.format.commonFormat, interleaved: buffer.format.isInterleaved)
-            firstTime = timestamp.isFinite ? timestamp : baseline
-        }
-        guard let file = file, let firstTime = firstTime else { return }
-        guard file.processingFormat == buffer.format else {
-            throw NSError(domain: "MeetingRecorder", code: 4, userInfo: [NSLocalizedDescriptionKey: "The audio device format changed. Saved audio is retained; restart capture with the new device."])
-        }
-        let expected = Int64(max(0, (timestamp - firstTime) * buffer.format.sampleRate))
-        var missing = expected - file.length
-        // Ignore sub-buffer clock jitter; preserve meaningful pauses/gaps.
-        if missing > Int64(buffer.format.sampleRate * 0.02) {
-            while missing > 0 {
-                let frames = AVAudioFrameCount(min(missing, 4096))
-                guard let silence = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: frames) else { break }
-                silence.frameLength = frames
-                for region in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) {
-                    if let data = region.mData { memset(data, 0, Int(region.mDataByteSize)) }
-                }
-                try file.write(from: silence)
-                missing -= Int64(frames)
-            }
-        }
-        try file.write(from: buffer)
-        receivedFrames += Int64(buffer.frameLength)
-    }
-
-    var receipt: [String: Any] {
-        ["file": url.lastPathComponent, "frames": receivedFrames,
-         "start_seconds": max(0, (firstTime ?? baseline) - baseline),
-         "duration_seconds": file.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0]
-    }
-
-    func close() { file = nil }
-}
-
 final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDelegate {
     var directory: URL?
     var mode = "online"
     var maxMinutes = 180
     var stream: SCStream?
     var engine: AVAudioEngine?
+    var microphoneTapInstalled = false
     var timer: Timer?
     var statusItem: NSStatusItem?
     var window: NSWindow?
@@ -93,6 +39,24 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     let durationLabel = NSTextField(labelWithString: "")
     var stopButton: NSButton?
     let microphoneMeter = MicrophoneMeter()
+    let systemMeter = MicrophoneMeter()
+    let captions = CaptureCaptions()
+    var captionsEnabled = false
+    var captionLabel = NSTextField(wrappingLabelWithString: "")
+    var captionsButton: NSButton?
+    var pauseButton: NSButton?
+    var bookmarkButton: NSButton?
+    var microphonePicker: NSPopUpButton?
+    let preflightLabel = NSTextField(labelWithString: "")
+    var bookmarks: [CaptureBookmark] = []
+    var timeline = CaptureTimeline(baseline: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
+    var paused = false
+    var lastSpaceCheck = ProcessInfo.processInfo.systemUptime
+    var lowDiskSpace = false
+    var meterStart = ProcessInfo.processInfo.systemUptime
+    var callEndGate = CallEndGate()
+    var observedRecording: URL?
+    var callMayHaveEnded = false
     var recordingIndicator: RecordingIndicator?
     var indicatorTimer: Timer?
     var manualTitleField: NSTextField?
@@ -179,6 +143,8 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         if directory == nil {
             titleLabel.stringValue = "Ready when you are"
             setupManualControls()
+            NotificationCenter.default.addObserver(self, selector: #selector(showRequestedSetup(_:)),
+                                                   name: Notification.Name("MeetingSetupRequested"), object: nil)
             durationLabel.stringValue = "Recording has not started."
             let checkbox = NSButton(checkboxWithTitle: "Ask to record online meetings", target: self, action: #selector(toggleDetection))
             checkbox.frame = NSRect(x: 28, y: 24, width: 260, height: 30)
@@ -216,20 +182,34 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         let controls = NSMenuItem(title: "Show recording controls", action: #selector(showProcessing), keyEquivalent: "")
         controls.target = self
         menu.addItem(controls)
+        for (title, action, key) in [("Pause or resume", #selector(togglePause), "p"),
+                                    ("Add bookmark", #selector(addBookmark), "b"),
+                                    ("Stop and save", #selector(stopFromUI), "s")] {
+            let shortcut = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            shortcut.target = self
+            shortcut.keyEquivalentModifierMask = [.command, .shift]
+            commands.addItem(shortcut)
+            let control = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            control.target = self
+            if key != "s" { menu.addItem(control) }
+        }
         statusItem?.menu = menu
         let button = NSButton(title: "Stop recording", target: self, action: #selector(stopFromUI))
         button.bezelStyle = .rounded
         button.frame = NSRect(x: 28, y: 24, width: 180, height: 34)
         window?.contentView?.addSubview(button)
         stopButton = button
+        setupCaptureControls()
         persist()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        let heartbeat = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer = heartbeat
+        RunLoop.main.add(heartbeat, forMode: .common)
         Task { await self.startCapture() }
     }
 
     func setupWindow(show: Bool = true) {
         let idle = directory == nil && argument("--process-dir") == nil && argument("--test-stop") == nil
-        let height: CGFloat = idle ? 420 : 330
+        let height: CGFloat = idle ? 490 : 330
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: height),
                            styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         win.title = "AI Meeting Notes"
@@ -252,20 +232,32 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     }
 
     func setupManualControls() {
-        detailLabel.frame = NSRect(x: 28, y: 286, width: 414, height: 54)
+        detailLabel.frame = NSRect(x: 28, y: 351, width: 414, height: 54)
         let title = NSTextField(string: "")
         title.placeholderString = "Meeting title (optional)"
         title.setAccessibilityLabel("Meeting title")
-        title.frame = NSRect(x: 28, y: 239, width: 414, height: 28)
+        title.frame = NSRect(x: 28, y: 312, width: 414, height: 28)
         window?.contentView?.addSubview(title)
         manualTitleField = title
-        let modes = NSPopUpButton(frame: NSRect(x: 28, y: 195, width: 414, height: 30), pullsDown: false)
+        let modes = NSPopUpButton(frame: NSRect(x: 28, y: 271, width: 414, height: 30), pullsDown: false)
         modes.addItems(withTitles: ["Online · Microphone + Mac audio", "In person · Microphone only"])
         modes.target = self
         modes.action = #selector(manualModeChanged)
         modes.setAccessibilityLabel("Recording mode")
         window?.contentView?.addSubview(modes)
         manualModePicker = modes
+        let picker = NSPopUpButton(frame: NSRect(x: 28, y: 230, width: 414, height: 30), pullsDown: false)
+        picker.target = self
+        picker.action = #selector(selectMicrophone)
+        picker.setAccessibilityLabel("Microphone input")
+        window?.contentView?.addSubview(picker)
+        microphonePicker = picker
+        preflightLabel.frame = NSRect(x: 28, y: 193, width: 414, height: 22)
+        preflightLabel.font = .systemFont(ofSize: 12)
+        preflightLabel.textColor = .secondaryLabelColor
+        preflightLabel.lineBreakMode = .byTruncatingTail
+        window?.contentView?.addSubview(preflightLabel)
+        if window?.isVisible == true { refreshInputs() }
         let button = NSButton(title: "Record", target: self, action: #selector(startManualRecording))
         button.setAccessibilityLabel("Record meeting")
         button.bezelStyle = .rounded
@@ -287,10 +279,47 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         manualModeChanged()
     }
 
+    @objc func showRequestedSetup(_ notification: Notification) {
+        manualTitleField?.stringValue = String(((notification.object as? String) ?? "").prefix(180))
+        showDetectionSettings()
+    }
+
+    func refreshInputs() {
+        guard let picker = microphonePicker else { return }
+        picker.removeAllItems()
+        picker.addItem(withTitle: "System default microphone")
+        let selected = CapturePreflight.selectedUID
+        for device in CapturePreflight.microphones {
+            let item = NSMenuItem(title: device.localizedName, action: nil, keyEquivalent: "")
+            item.representedObject = device.uniqueID
+            picker.menu?.addItem(item)
+            if device.uniqueID == selected { picker.select(item) }
+        }
+        if let selected, picker.indexOfSelectedItem == 0 {
+            picker.addItem(withTitle: "Selected microphone disconnected — choose another")
+            picker.lastItem?.representedObject = selected
+            picker.selectItem(at: picker.numberOfItems - 1)
+        }
+        manualModeChanged()
+    }
+
+    @objc func selectMicrophone() {
+        UserDefaults.standard.set(microphonePicker?.selectedItem?.representedObject as? String, forKey: "capture.microphone")
+        manualModeChanged()
+    }
+
     @objc func manualModeChanged() {
+        if window?.isVisible == true {
+            preflightLabel.stringValue = CapturePreflight.summary(at: cacheDirectory, online: manualModePicker?.indexOfSelectedItem != 1)
+            preflightLabel.toolTip = preflightLabel.stringValue
+        }
         detailLabel.stringValue = manualModePicker?.indexOfSelectedItem == 1
             ? "Microphone only for in-person conversations.\nStop when finished to save your meeting to Spaces."
             : "Microphone + Mac system audio.\nAudio from all Mac apps will be included."
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if manualModePicker != nil, window?.isVisible == true { manualModeChanged() }
     }
 
     @objc func startManualRecording() {
@@ -304,9 +333,13 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     }
 
     func showIndicator(preview: Bool = false) {
-        let indicator = RecordingIndicator(preview: preview) { [weak self] in
+        let indicator = RecordingIndicator(preview: preview, online: mode == "online") { [weak self] in
             if preview { self?.indicatorTimer?.invalidate(); NSApp.terminate(nil) }
             else { self?.stopFromUI() }
+        }
+        if !preview {
+            indicator.onPause = { [weak self] in self?.togglePause() }
+            indicator.onBookmark = { [weak self] in self?.addBookmark() }
         }
         recordingIndicator = indicator
         indicator.orderFrontRegardless()
@@ -317,9 +350,9 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
             if preview {
                 let elapsed = ProcessInfo.processInfo.systemUptime - previewStart
                 let level = Float(max(0, sin(elapsed * 2.7)) * (0.3 + 0.4 * abs(sin(elapsed * 7))))
-                indicator.update(seconds: Int(elapsed), level: level)
+                indicator.update(seconds: Int(elapsed), level: level, system: level * 0.6)
             } else {
-                indicator.update(seconds: Int(Date().timeIntervalSince(self.startTime)), level: self.microphoneMeter.level())
+                indicator.update(seconds: Int(self.elapsed), level: self.microphoneMeter.level(), system: self.systemMeter.level())
             }
         }
         indicatorTimer = timer
@@ -328,11 +361,17 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
 
     @MainActor func startCapture() async {
         do {
+            guard !finishing, let directory else { return }
+            if let available = CapturePreflight.freeSpace(at: directory), available < CapturePreflight.minimumFreeSpace {
+                throw captureError("Less than 256 MB of storage remains. Free up space before recording.")
+            }
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
             guard granted else { throw captureError("Microphone access was denied. Enable MeetingRecorder in System Settings → Privacy & Security → Microphone, then retry.") }
             guard !finishing else { return }
-            baseline = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-            startTime = Date()
+            let microphone = CapturePreflight.selectedUID
+            if let microphone, !CapturePreflight.microphones.contains(where: { $0.uniqueID == microphone }) {
+                throw captureError("The selected microphone is disconnected. Choose another in recording settings.")
+            }
             if mode == "online" {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
                 guard !finishing else { return }
@@ -340,6 +379,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
                 let config = SCStreamConfiguration()
                 config.capturesAudio = true
                 config.captureMicrophone = true
+                if let microphone { config.microphoneCaptureDeviceID = microphone }
                 config.excludesCurrentProcessAudio = true
                 config.sampleRate = 48000
                 config.channelCount = 2
@@ -353,19 +393,23 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
                 stream = activeStream
                 try activeStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
                 try activeStream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue)
+                startClock()
                 try await activeStream.startCapture()
             } else {
                 let activeEngine = AVAudioEngine()
                 engine = activeEngine
                 let input = activeEngine.inputNode
+                if let microphone { try CapturePreflight.configure(input, uid: microphone) }
                 let format = input.outputFormat(forBus: 0)
                 guard format.sampleRate > 0, format.channelCount > 0 else { throw captureError("No microphone is available. Connect/select a microphone and retry.") }
+                startClock()
                 input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, when in
                     guard let self = self else { return }
                     self.audioQueue.sync {
                         self.append(buffer, name: "microphone", timestamp: AVAudioTime.seconds(forHostTime: when.hostTime))
                     }
                 }
+                microphoneTapInstalled = true
                 try activeEngine.start()
             }
             if finishing {
@@ -375,12 +419,21 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
             }
             state = "recording"
             titleLabel.stringValue = "Recording your meeting"
-            detailLabel.stringValue = mode == "online" ? "Microphone + Mac system audio\n\nAudio from all Mac apps is included.\nUse headphones to reduce echo.\n\nClick Stop to save notes, transcript, and audio to Meetings automatically." : "Microphone only\n\nKeep your microphone near the conversation.\n\nClick Stop to save notes, transcript, and audio to Meetings automatically."
+            pauseButton?.isEnabled = true
+            bookmarkButton?.isEnabled = true
+            captionsButton?.isEnabled = true
+            detailLabel.stringValue = mode == "online" ? "Microphone + all Mac audio. Use headphones to reduce echo." : "Microphone only. Keep it near the conversation."
             statusItem?.button?.contentTintColor = .systemRed
             showIndicator()
             persist()
-        } catch {
-            fail(error.localizedDescription + (mode == "online" ? "\nFor Mac audio, check Privacy & Security → Screen & System Audio Recording, then relaunch." : ""))
+        } catch { captureFailed(error) }
+    }
+
+    private func captureFailed(_ error: Error) {
+        if mode == "online", CapturePreflight.macAudioDenied(error) {
+            finish(error: "macOS blocked Mac audio. " + CapturePreflight.macAudioHelp, showAudioHelp: true)
+        } else {
+            fail(error.localizedDescription)
         }
     }
 
@@ -389,11 +442,13 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     }
 
     func append(_ buffer: AVAudioPCMBuffer, name: String, timestamp: Double) {
-        guard acceptingAudio, let directory = directory else { return }
-        if name == "microphone" { microphoneMeter.update(buffer) }
+        guard acceptingAudio, let directory, let adjusted = timeline.adjusted(timestamp) else { return }
+        let meter = name == "microphone" ? microphoneMeter : systemMeter
+        meter.update(buffer)
+        if name == (mode == "online" ? "system" : "microphone") { captions.append(buffer) }
         do {
             if tracks[name] == nil { tracks[name] = AudioTrack(name: name, directory: directory, baseline: baseline) }
-            try tracks[name]?.append(buffer, at: timestamp)
+            try tracks[name]?.append(buffer, at: adjusted)
         } catch {
             DispatchQueue.main.async { self.fail(error.localizedDescription) }
         }
@@ -413,16 +468,44 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { self.fail(error.localizedDescription) }
+        DispatchQueue.main.async { self.captureFailed(error) }
     }
 
     func tick() {
         guard let directory = directory, !finishing else { return }
-        let seconds = Int(Date().timeIntervalSince(startTime))
-        durationLabel.stringValue = state == "recording" ? String(format: "%02d:%02d elapsed", seconds / 60, seconds % 60) : "Waiting for permissions…"
-        statusItem?.button?.title = state == "recording" ? String(format: "🔴 %02d:%02d", seconds / 60, seconds % 60) : "◉ Preparing"
+        let seconds = Int(elapsed)
+        if state == "recording" {
+            let clock = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+            let quiet = [microphoneMeter.quiet(since: meterStart) ? "mic" : nil,
+                         mode == "online" && systemMeter.quiet(since: meterStart) ? "Mac audio" : nil].compactMap { $0 }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastSpaceCheck >= 15 {
+                lastSpaceCheck = now
+                if let free = CapturePreflight.freeSpace(at: directory) {
+                    lowDiskSpace = free < CapturePreflight.minimumFreeSpace
+                    if free < 64 * 1024 * 1024 {
+                        fail("Recording stopped to protect the captured audio. Free up storage, then retry saving.")
+                        return
+                    }
+                }
+            }
+            let quietWarning = quiet.isEmpty || paused ? nil : "Quiet " + quiet.joined(separator: " + ")
+            let warning = lowDiskSpace ? "Low disk space" : quietWarning
+            let suffix = warning.map { " · " + $0 } ?? ""
+            durationLabel.stringValue = clock + (paused ? " paused" : "") + suffix
+            statusItem?.button?.title = (paused ? "⏸ " : "🔴 ") + clock + suffix
+            recordingIndicator?.setWarning(warning)
+            if !callMayHaveEnded && FileManager.default.fileExists(atPath: directory.appendingPathComponent("CALL-ENDED").path) {
+                callMayHaveEnded = true
+                titleLabel.stringValue = "Has your call ended?"
+                detailLabel.stringValue = "Call controls disappeared. Stop to save, or close this window to continue."
+                showProcessing()
+            }
+        } else {
+            durationLabel.stringValue = "Waiting for permissions…"
+        }
         persist()
-        if FileManager.default.fileExists(atPath: directory.appendingPathComponent("STOP").path) || (state == "recording" && seconds >= maxMinutes * 60) {
+        if FileManager.default.fileExists(atPath: directory.appendingPathComponent("STOP").path) || (state == "recording" && Date().timeIntervalSince(startTime) >= Double(maxMinutes * 60)) {
             stopFromUI()
         }
     }
@@ -432,7 +515,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         let trackData = audioQueue.sync { tracks.mapValues { $0.receipt } }
         var result: [String: Any] = ["state": state, "pid": ProcessInfo.processInfo.processIdentifier,
                                    "heartbeat": Date().timeIntervalSince1970, "mode": mode,
-                                   "duration_seconds": Date().timeIntervalSince(startTime), "tracks": trackData]
+                                   "duration_seconds": elapsed, "paused": paused, "tracks": trackData]
         if !message.isEmpty { result["error"] = message }
         do {
             let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
@@ -446,11 +529,19 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
     @objc func stopFromUI() { finish(error: nil) }
     func fail(_ message: String) { finish(error: message) }
 
-    func finish(error: String?) {
+    func finish(error: String?, showAudioHelp: Bool = false) {
         guard !finishing else { return }
         finishing = true
         // Reject subsequent buffers immediately, before waiting for async stream shutdown.
         audioQueue.sync { acceptingAudio = false }
+        let finalElapsed = elapsed
+        captions.stop()
+        for control in [pauseButton, bookmarkButton, captionsButton] { control?.isHidden = true }
+        captionLabel.stringValue = ""
+        captionLabel.toolTip = nil
+        captionLabel.isHidden = true
+        detailLabel.frame = NSRect(x: 28, y: 90, width: 414, height: 150)
+        systemMeter.reset()
         indicatorTimer?.invalidate()
         indicatorTimer = nil
         recordingIndicator?.orderOut(nil)
@@ -469,7 +560,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
             stream = nil
             if let engine = engine {
                 engine.stop()
-                engine.inputNode.removeTap(onBus: 0)
+                if microphoneTapInstalled { engine.inputNode.removeTap(onBus: 0) }
             }
             engine = nil
             // Capture receipts before closing AVAudioFile, then flush its headers.
@@ -480,7 +571,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
             if let directory = directory {
                 let result: [String: Any] = ["state": state, "pid": ProcessInfo.processInfo.processIdentifier,
                     "heartbeat": Date().timeIntervalSince1970, "mode": mode, "tracks": savedTracks,
-                    "duration_seconds": Date().timeIntervalSince(startTime), "error": message]
+                    "duration_seconds": finalElapsed, "paused": false, "error": message]
                 do {
                     let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
                     finalRecorderReceipt = data
@@ -505,6 +596,14 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
                 } else {
                     durationLabel.stringValue = savedTracks.isEmpty ? "No audio was saved." : "Some required audio is missing."
                     quitAfterEmptyCaptureError = savedTracks.isEmpty
+                    if showAudioHelp {
+                        stopButton?.title = "Open Privacy Settings"
+                        stopButton?.action = #selector(openAudioSettings)
+                        stopButton?.isEnabled = true
+                        let reveal = NSButton(title: "Show App in Finder", target: self, action: #selector(revealRecorder))
+                        reveal.frame = NSRect(x: 216, y: 24, width: 190, height: 34)
+                        window?.contentView?.addSubview(reveal)
+                    }
                 }
                 window?.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
@@ -704,7 +803,13 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
                 return
             }
             let phase = job["phase"] as? String ?? "transcribe"
-            let label = phase == "publish" ? "Saving to Meetings…" : phase == "notes" ? "Writing meeting notes…" : "Transcribing recording…"
+            let label: String
+            switch phase {
+            case "backoff": label = "Waiting to retry publication…"
+            case "publish": label = "Saving to Meetings…"
+            case "notes": label = "Writing meeting notes…"
+            default: label = "Transcribing recording…"
+            }
             titleLabel.stringValue = "Recording stopped"
             detailLabel.stringValue = label + "\n\nNotes, transcript, and recording will be saved to Meetings automatically. You can close this window."
         }
@@ -789,10 +894,39 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         let settings = NSMenuItem(title: "Meeting detection settings", action: #selector(showDetectionSettings), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
+        let access = NSMenuItem(title: "Check recording access…", action: #selector(checkRecordingAccess), keyEquivalent: "")
+        access.target = self
+        menu.addItem(access)
         let quit = NSMenuItem(title: "Quit AI Meeting Notes", action: #selector(quitDetection), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
         statusItem?.menu = menu
+    }
+
+    @objc func openAudioSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func revealRecorder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    @objc func checkRecordingAccess() {
+        let alert = NSAlert()
+        alert.messageText = "Recording access on this Mac"
+        let status = CapturePreflight.summary(at: cacheDirectory, online: true)
+        alert.informativeText = status + "\n\nThis check doesn’t record or test sound. Online recording needs both inputs.\n\nIf macOS blocks Mac audio\n" + CapturePreflight.macAudioHelp
+        alert.addButton(withTitle: "Done")
+        alert.addButton(withTitle: "Open Privacy Settings")
+        alert.addButton(withTitle: "Show App in Finder")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: openAudioSettings()
+        case .alertThirdButtonReturn: revealRecorder()
+        default: break
+        }
     }
 
     @objc func requestDetectionAccess() {
@@ -806,6 +940,7 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
 
     @objc func showDetectionSettings() {
         showProcessing()
+        refreshInputs()
     }
     @objc func quitDetection() {
         detectionEnabled = false
@@ -843,40 +978,55 @@ final class Recorder: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamD
         detectionBusy = true
         detectionQueue.async {
             let candidates = MeetingAccessibility.scan()
-            let active = self.hasActiveCapture()
+            let active = self.activeCapture()
             DispatchQueue.main.async {
                 guard self.detectionEnabled else { self.detectionBusy = false; return }
-                let event = self.detectionGate.observe(candidates, now: Date().timeIntervalSince1970, recording: active)
+                if self.observedRecording != active?.folder {
+                    self.observedRecording = active?.folder
+                    self.callEndGate = CallEndGate()
+                }
+                if let active, active.online, AXIsProcessTrusted(),
+                   self.callEndGate.observe(visible: !candidates.isEmpty, now: ProcessInfo.processInfo.systemUptime) {
+                    try? Data().write(to: active.folder.appendingPathComponent("CALL-ENDED"), options: .atomic)
+                }
+                let event = self.detectionGate.observe(candidates, now: Date().timeIntervalSince1970, recording: active != nil)
                 if let event = event { self.offerRecording(event) }
                 self.detectionBusy = false
             }
         }
     }
 
-    func hasActiveCapture() -> Bool {
-        guard let folders = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) else { return false }
-        return folders.contains { folder in
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent("recorder.json")),
+    func activeCapture() -> (folder: URL, online: Bool)? {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: Array(keys)) else { return nil }
+        for folder in folders {
+            guard let resource = try? folder.resourceValues(forKeys: keys),
+                  resource.isDirectory == true, resource.isSymbolicLink == false,
+                  let data = try? Data(contentsOf: folder.appendingPathComponent("recorder.json")),
                   let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let state = info["state"] as? String, ["starting", "recording", "stopping"].contains(state) else { return false }
-            if let pid = info["pid"] as? Int32 { return kill(pid, 0) == 0 }
-            return Date().timeIntervalSince1970 - (info["heartbeat"] as? Double ?? 0) < 120
+                  let state = info["state"] as? String, ["starting", "recording", "stopping"].contains(state) else { continue }
+            if let pid = info["pid"] as? Int32 {
+                guard pid > 0, kill(pid, 0) == 0 else { continue }
+            } else if Date().timeIntervalSince1970 - (info["heartbeat"] as? Double ?? 0) >= 120 { continue }
+            return (folder, state == "recording" && info["mode"] as? String == "online")
         }
+        return nil
     }
 
     func offerRecording(_ event: DetectedMeeting) {
         let alert = NSAlert()
         alert.messageText = "Record this \(event.provider) meeting?"
         alert.informativeText = "Your microphone and Mac system audio will be recorded. Click Stop when you’re done. Notes, the transcript, and recording will then be saved to Meetings in Spaces automatically."
-        alert.addButton(withTitle: "Start recording")
+        // Return should dismiss a surprise prompt if the user is typing.
         alert.addButton(withTitle: "Not now")
+        alert.addButton(withTitle: "Start recording")
         alert.addButton(withTitle: "Disable detection")
         NSApp.activate(ignoringOtherApps: true)
         let choice = alert.runModal()
         if choice == .alertThirdButtonReturn {
             detectionCheckbox?.state = .off
             toggleDetection()
-        } else if choice == .alertFirstButtonReturn {
+        } else if choice == .alertSecondButtonReturn {
             detectionQueue.async { self.startDetectedMeeting(event) }
         }
     }

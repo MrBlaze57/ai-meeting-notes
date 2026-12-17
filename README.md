@@ -1,6 +1,6 @@
 # AI Meeting Notes
 
-Open source meeting notes for ChatGPT and Codex, with a Mac recording companion.
+Open source meeting notes for ChatGPT and Codex, with a Mac recorder and an iPhone companion in development.
 
 | Edition | What it does | Platforms |
 | --- | --- | --- |
@@ -10,6 +10,14 @@ Open source meeting notes for ChatGPT and Codex, with a Mac recording companion.
 The transcript edition is a skills-only package for the public plugin directory. Version 1.0.0 passed metadata and skill checks and was submitted by the developer; the portal shows **In review** and **Not published** as of October 1, 2026. A public GitHub repository or release ZIP does not mean it is already approved or listed in ChatGPT. Directory publication and an actual iPhone installation still need verification. It does not record on iPhone. Spaces saves require the host to expose Pages capabilities; otherwise notes are returned in chat with the missing save clearly reported.
 
 The original Mac edition 0.3.0 was also uploaded as a directory draft. It shows **Needs attention** and has not been submitted for review: the portal flags its Pages integration reference, local command MCP server, and generic display name. See [PUBLISHING.md](PUBLISHING.md) for the requirements. The Mac edition is publicly distributed through the repository marketplace.
+
+## Meeting assistant preview
+
+This checkout includes features under development for the Mac app and a [separate native iPhone project](ios/README.md). The iPhone project includes foreground microphone recording, imports, playback and local notes. The ChatGPT transcript edition remains separate.
+
+In the updated Mac app, open **Meetings** and press **⌘K** for [Meeting tools](docs/meeting-tools.md). Use Home, Action Items, Ask AI, Upcoming and Sync Center to review saved work and follow up. The Mac library supports full-text search, transcript seeking and highlighting, bookmarks, folders, favorites, tags, a compact layout and personal drafts.
+
+Read [Recording on Mac](docs/capture.md) for microphone selection, permissions, pause, live captions and call-end prompts. See [Mac release checklist](docs/release-mac.md) for signed packaging and update checks.
 
 ## Transcript notes
 
@@ -77,7 +85,7 @@ If capture ends with an error after saving the required audio tracks, click **Re
 
 You can also start directly in **AI Meeting Notes Recorder**: choose **Online** or **In person**, optionally enter a title, and click **Record**. The microphone menu offers **Record a meeting…** to open these controls without a chat message.
 
-Once capture begins, a small draggable floating indicator shows recording status, elapsed time, and a waveform driven only by microphone input. It stays above other apps and accompanies fullscreen windows. Its **Stop** button immediately ends capture and starts the same automatic save to Meetings. The menu bar also keeps a Stop command and access to the full recording controls.
+Once capture begins, a small draggable floating indicator shows recording status, elapsed time, and a microphone waveform and, in online mode, a separate Mac audio meter. It stays above other apps and accompanies fullscreen windows. Its **Stop** button immediately ends capture and starts the same automatic save to Meetings. The menu bar also keeps a Stop command and access to the full recording controls.
 
 Online capture includes your microphone and audio from all Mac apps. In-person capture uses the microphone. Grant microphone permission and, for online meetings, Screen & System Audio Recording access to **MeetingRecorder** when prompted. Only audio is saved.
 
@@ -101,7 +109,7 @@ The selected signer is remembered locally for later builds. Signing failures pre
 
 Open **Meetings…** from the recorder window or menu bar to search the meetings saved on this Mac, play their audio, and read their timestamped transcripts. Use **Open in Spaces** for the published meeting or **Meetings in Spaces** to browse the full library.
 
-The Mac companion saves dated child Pages beneath **Meetings**, with editable notes, the full transcript, a transcript attachment, and recording attachments. Source timestamps/segment references support substantive items. Whisper provides timestamps but no speaker identification. Recording files are split into upload-safe MP3 parts when necessary; current Pages tools do not provide an inline audio player.
+The Mac companion saves dated child Pages beneath **Meetings**, with editable notes, the full transcript, a transcript attachment, and recording attachments. Source timestamps/segment references support substantive items. Whisper provides timestamps. The Mac viewer can label isolated microphone or Mac audio and accepts manual speaker names. It cannot automatically distinguish different people on the same track. Recording files are split into upload-safe MP3 parts when necessary; current Pages tools do not provide an inline audio player.
 
 Spaces is the final library. Local audio and processing checkpoints remain as recovery cache. After Stop, the signed-in Codex CLI generates notes and publishes through Pages. This shares the transcript with your OpenAI host and saves the meeting in your account. No separate OpenAI API key or publisher-operated server is used. If login expires, sign in with `codex login` and click Retry.
 
